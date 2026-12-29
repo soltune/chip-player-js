@@ -660,9 +660,18 @@ router.post(
         return res.status(404).json({ error: 'Song not found' });
       }
 
+      // The client replaces its optimistic entry with this object.
+      const favorite = {
+        songId: song.song_id,
+        path: song.path,
+        size: song.file_size,
+        mtime,
+        href: resolveAudioUrl(song, localCatalogUrl),
+      };
+
       // Favorites are keyed by songId; skip duplicates so repeated adds are idempotent.
       if (hasFavoriteStmt.get({ userId: req.userId, songId: song.song_id })) {
-        return res.json({ success: true, duplicate: true });
+        return res.json({ success: true, duplicate: true, favorite });
       }
 
       // Resolve the path to a song ID on insertion.
@@ -671,16 +680,7 @@ router.post(
         path: songPath,
         now: mtime,
       });
-      res.json({
-        success: true,
-        favorite: {
-          songId: song.song_id,
-          path: song.path,
-          size: song.file_size,
-          mtime,
-          href: resolveAudioUrl(song, localCatalogUrl),
-        },
-      });
+      res.json({ success: true, favorite });
     } catch (e) {
       console.error('Error adding favorite:', e);
       res.status(500).json({ error: 'Failed to add favorite' });

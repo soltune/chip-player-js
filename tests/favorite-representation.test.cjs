@@ -56,7 +56,8 @@ test('server /user/favorites/add returns full hydrated favorite object', () => {
   assert.equal(favoriteResponse.size, song.file_size);
   assert.equal(favoriteResponse.songId, song.song_id);
   assert.equal(favoriteResponse.path, song.path);
-  assert.equal(favoriteResponse.href, 'https://gifx.co/music/MIDI/Journey/Send%20Her%20My%20Love.mid');
+  assert.equal(decodeURIComponent(favoriteResponse.href), `https://gifx.co/music/${song.path}`);
+  assert.doesNotMatch(favoriteResponse.href, /\s/);
 
   // Test reconciliation replacing the matching favorite with endpoint response
   const faves = [
