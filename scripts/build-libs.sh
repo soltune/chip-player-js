@@ -83,8 +83,8 @@ echo '=== libsidplayfp (side-by-side; see scripts/patches/libsidplayfp-NOTES.txt
   [ -x configure ] || autoreconf -vfi
   [ -f Makefile ] || emconfigure ./configure --host=wasm32-unknown-emscripten \
     --disable-shared --enable-static --disable-debug --without-exsid --without-gcrypt \
-    --with-simd=sse4 XA="$(command -v xa)" OD="$(command -v od)" \
-    CXXFLAGS="-Oz -msimd128" LDFLAGS="-Oz -msimd128"
+    --with-simd=none XA="$(command -v xa)" OD="$(command -v od)" \
+    CXXFLAGS="-Oz" LDFLAGS="-Oz"
   emmake make -j"$J" )
 
 echo '=== libkss (side-by-side; .mgs playback via bundled MGSDRV driver)'

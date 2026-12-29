@@ -2,6 +2,7 @@ import autoBind from 'auto-bind';
 import debounce from 'lodash/debounce';
 import pathe from 'pathe';
 import MIDIFile from './midi/midi-helpers';
+import { estimateMidiInitialGain } from './midi/midi-headroom';
 import MIDIFilePlayer from './MIDIFilePlayer';
 import Player from './Player';
 import { SOUNDFONTS, SOUNDFONT_MOUNTPOINT, SOUNDFONT_URL_PATH } from '../config';
@@ -9,7 +10,6 @@ import { GM_DRUM_KITS, GM_INSTRUMENTS } from '../gm-patch-map';
 import { CHANNEL_COLORS } from '../piano-roll/config';
 import {
   ensureEmscFileWithUrl,
-  getUrlFromFilepath,
   remap01
 } from '../util';
 
@@ -34,6 +34,12 @@ const fileExtensions = [
 const MIDI_ENGINE_LIBFLUIDLITE = 0; // g_Synths[0] = fluidSynth;
 const MIDI_ENGINE_LIBADLMIDI = 1;   // g_Synths[1] = adlSynth;
 const MIDI_ENGINE_WEBMIDI = 2;
+
+// Pre-clipping float32 peak guard for libFluidLite (which renders unclamped floats)
+const FLUID_PEAK_CEILING = 0.708;     // -3.0 dBFS ceiling for inter-sample peak headroom
+const FLUID_MIN_AUTO_GAIN = 0.1;      // -20 dB attenuation floor
+const FLUID_MAX_ACTIVE_GAIN = 0.95;   // Ignore negligible attenuation (> 0.95x / < 0.45 dB)
+const FLUID_RAMP_MAX_SAMPLES = 64;    // ~1.5 ms click-free intra-block gain ramp
 
 export default class MIDIPlayer extends Player {
   paramDefs = [
@@ -221,16 +227,22 @@ export default class MIDIPlayer extends Player {
     this.auditionTailTimeout = null;
     this._wasStoppedBeforeAudition = false;
     this.auditionChannel = 15;
+    this.predictedFluidGain = 1.0;
+    this.fluidAutoGain = 1.0;
+    this.soundfontLoadSeq = 0;
+    this.soundfontLoadPromise = Promise.resolve();
   }
 
   handleFileSystemReady() {
     const soundfontParam = this.paramDefs.find(paramDef => paramDef.id === 'soundfont');
-    this.setParameter(soundfontParam.id, soundfontParam.defaultValue);
+    if (!this.getParameter('soundfont') && !this.pendingLoad) {
+      this.setParameter(soundfontParam.id, soundfontParam.defaultValue);
+    }
     this.updateSoundfontParamDefs();
   }
 
   processAudioInner(channels) {
-    const useWebMIDI = this.params['synthengine'] === MIDI_ENGINE_WEBMIDI;
+    const useWebMIDI = this.midiFilePlayer.useWebMIDI;
 
     // No early return or zero-fill during pause.
     // Notes are allowed to ring out, and the MIDI synth behaves more like external hardware.
@@ -242,14 +254,124 @@ export default class MIDIPlayer extends Player {
       }
     } else {
       if (this.midiFilePlayer.processPlaySynth(this.buffer, this.bufferSize)) {
-        for (let ch = 0; ch < channels.length; ch++) {
-          for (let i = 0; i < this.bufferSize; i++) {
-            channels[ch][i] = core.getValue(
-              this.buffer +    // Interleaved channel format
-              i * 4 * 2 +      // frame offset   * bytes per sample * num channels +
-              ch * 4,          // channel offset * bytes per sample
-              'float'
+        const bufferSize = this.bufferSize;
+        const heapF32 = core.HEAPF32;
+        const baseIdx = this.buffer >> 2;
+        const useFluidGuard = this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE;
+        const leftOut = channels[0];
+        const rightOut = channels[1];
+
+        if (useFluidGuard && leftOut && rightOut) {
+          const prevGain = this.fluidAutoGain;
+          let blockPeak = 0;
+          let firstExceedIdx = -1;
+
+          if (heapF32) {
+            for (let i = 0; i < bufferSize; i++) {
+              const offset = baseIdx + (i << 1);
+              const lAbs = Math.abs(heapF32[offset]);
+              const rAbs = Math.abs(heapF32[offset + 1]);
+              const framePeak = lAbs > rAbs ? lAbs : rAbs;
+              if (framePeak > blockPeak) blockPeak = framePeak;
+              if (firstExceedIdx === -1 && framePeak * prevGain > FLUID_PEAK_CEILING) {
+                firstExceedIdx = i;
+              }
+            }
+          } else {
+            for (let i = 0; i < bufferSize; i++) {
+              const byteOff = this.buffer + (i << 3);
+              const lAbs = Math.abs(core.getValue(byteOff, 'float'));
+              const rAbs = Math.abs(core.getValue(byteOff + 4, 'float'));
+              const framePeak = lAbs > rAbs ? lAbs : rAbs;
+              if (framePeak > blockPeak) blockPeak = framePeak;
+              if (firstExceedIdx === -1 && framePeak * prevGain > FLUID_PEAK_CEILING) {
+                firstExceedIdx = i;
+              }
+            }
+          }
+
+          const targetGain = (firstExceedIdx !== -1 && blockPeak > 0)
+            ? Math.max(FLUID_MIN_AUTO_GAIN, FLUID_PEAK_CEILING / blockPeak)
+            : prevGain;
+          const shouldAttenuate = firstExceedIdx !== -1 && targetGain <= FLUID_MAX_ACTIVE_GAIN && targetGain < prevGain;
+
+          if (shouldAttenuate) {
+            const nextGain = targetGain;
+            const rampStart = Math.max(0, firstExceedIdx - FLUID_RAMP_MAX_SAMPLES);
+            const rampLen = firstExceedIdx - rampStart;
+
+            if (heapF32) {
+              for (let i = 0; i < bufferSize; i++) {
+                let g = nextGain;
+                if (i < rampStart) {
+                  g = prevGain;
+                } else if (i < firstExceedIdx && rampLen > 0) {
+                  g = prevGain + (nextGain - prevGain) * ((i - rampStart) / rampLen);
+                }
+                const offset = baseIdx + (i << 1);
+                leftOut[i] = heapF32[offset] * g;
+                rightOut[i] = heapF32[offset + 1] * g;
+              }
+            } else {
+              for (let i = 0; i < bufferSize; i++) {
+                let g = nextGain;
+                if (i < rampStart) {
+                  g = prevGain;
+                } else if (i < firstExceedIdx && rampLen > 0) {
+                  g = prevGain + (nextGain - prevGain) * ((i - rampStart) / rampLen);
+                }
+                const byteOff = this.buffer + (i << 3);
+                leftOut[i] = core.getValue(byteOff, 'float') * g;
+                rightOut[i] = core.getValue(byteOff + 4, 'float') * g;
+              }
+            }
+
+            this.fluidAutoGain = nextGain;
+            const db = (20 * Math.log10(nextGain)).toFixed(1);
+            console.log(
+              'MIDIPlayer: peak guard attenuated FluidLite to %sx (%s dB) [peak=%s].',
+              nextGain.toFixed(2),
+              db,
+              blockPeak.toFixed(2),
             );
+          } else if (heapF32) {
+            if (prevGain === 1.0) {
+              for (let i = 0; i < bufferSize; i++) {
+                const offset = baseIdx + (i << 1);
+                leftOut[i] = heapF32[offset];
+                rightOut[i] = heapF32[offset + 1];
+              }
+            } else {
+              for (let i = 0; i < bufferSize; i++) {
+                const offset = baseIdx + (i << 1);
+                leftOut[i] = heapF32[offset] * prevGain;
+                rightOut[i] = heapF32[offset + 1] * prevGain;
+              }
+            }
+          } else {
+            for (let i = 0; i < bufferSize; i++) {
+              const byteOff = this.buffer + (i << 3);
+              leftOut[i] = core.getValue(byteOff, 'float') * prevGain;
+              rightOut[i] = core.getValue(byteOff + 4, 'float') * prevGain;
+            }
+          }
+        } else if (heapF32) {
+          for (let ch = 0; ch < channels.length; ch++) {
+            const out = channels[ch];
+            for (let i = 0; i < bufferSize; i++) {
+              out[i] = heapF32[baseIdx + (i << 1) + ch];
+            }
+          }
+        } else {
+          for (let ch = 0; ch < channels.length; ch++) {
+            for (let i = 0; i < bufferSize; i++) {
+              channels[ch][i] = core.getValue(
+                this.buffer +    // Interleaved channel format
+                i * 4 * 2 +      // frame offset   * bytes per sample * num channels +
+                ch * 4,          // channel offset * bytes per sample
+                'float'
+              );
+            }
           }
         }
       } else {
@@ -257,6 +379,14 @@ export default class MIDIPlayer extends Player {
         return;
       }
     }
+  }
+
+  checkTrailingSilence(output) {
+    if (this.midiFilePlayer.useWebMIDI) {
+      this.trailingSilenceSamples = 0;
+      return false;
+    }
+    return super.checkTrailingSilence(output);
   }
 
   metadataFromFilepath(filepath) {
@@ -325,31 +455,34 @@ export default class MIDIPlayer extends Player {
     this.ensureWebMidiInitialized();
     this.metadata = this.metadataFromFilepath(filepath);
 
-    this.resolveParamValues(persistedSettings);
     this.setTempo(persistedSettings.tempo || 1);
-    const newTransientParams = {};
+    const transientParams = {};
 
     // Transient params: synthengine, opl3bank, soundfont.
-    if (this.getParameter('autoengine')) {
-      newTransientParams['synthengine'] = this.getSynthengineBasedOnFilename(filepath);
+    if (this.resolveParamValue('autoengine', undefined, persistedSettings)) {
+      transientParams['synthengine'] = this.getSynthengineBasedOnFilename(filepath);
       const opl3Bank = this.getOpl3bankBasedOnFilename(filepath);
       if (opl3Bank != null) {
-        newTransientParams['opl3bank'] = opl3Bank;
+        transientParams['opl3bank'] = opl3Bank;
       }
     }
 
     // Load custom Soundfont if present in the metadata response.
-    if (this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
+    const synthEngine = this.resolveParamValue('synthengine', transientParams['synthengine'], persistedSettings);
+    if (synthEngine === MIDI_ENGINE_LIBFLUIDLITE) {
       let useMelodicChannel10 = false;
-      const { soundfont: soundfontPath } = await this.fetchCatalogMetadata(filepath, loadSignal);
+      const { soundfont: soundfontUrl } = await this.fetchCatalogMetadata(filepath, loadSignal);
       if (loadSignal.aborted) return;
-      const soundfontUrl = soundfontPath ? getUrlFromFilepath(soundfontPath) : null;
       if (soundfontUrl) {
-        const soundfontBasename = pathe.basename(soundfontPath);
+        let decodedPath = soundfontUrl;
+        try {
+          decodedPath = decodeURIComponent(new URL(soundfontUrl).pathname);
+        } catch {}
+        const soundfontBasename = pathe.basename(decodedPath);
         const sf2Path = `user/${soundfontBasename}`;
-        newTransientParams['soundfont'] = sf2Path;
+        transientParams['soundfont'] = sf2Path;
         if (this.getParameter('soundfont') !== sf2Path) {
-          await ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, soundfontUrl);
+          await ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, soundfontUrl, loadSignal);
           if (loadSignal.aborted) return;
           this.updateSoundfontParamDefs();
         }
@@ -362,7 +495,7 @@ export default class MIDIPlayer extends Player {
           'Centre Court Tennis', 'Goemon', 'Bomberman', 'GoldenEye',
           'Perfect Dark', 'Banjo Kazooie', 'Diddy Kong', 'Zelda'
         ];
-        if (melodicDrumSoundfonts.some(sf => soundfontUrl.includes(sf))) {
+        if (melodicDrumSoundfonts.some(sf => decodedPath.includes(sf))) {
           console.debug('MIDI channel 10 melodic mode enabled for %s.', soundfontBasename);
           useMelodicChannel10 = true;
         }
@@ -370,18 +503,31 @@ export default class MIDIPlayer extends Player {
       core._tp_set_ch10_melodic(useMelodicChannel10);
     }
 
-    // Apply transient params. Avoid thrashing of params that haven't changed.
-    Object.keys(this.params)
-      .forEach(key => {
-        if (newTransientParams[key] !== this.transientParams[key]) {
-          this.setTransientParameter(key, newTransientParams[key]);
-        }
-      });
+    this.resolveParamValues(persistedSettings, transientParams);
+    if (this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
+      await this.soundfontLoadPromise;
+      if (loadSignal.aborted) return;
+    }
 
     const midiFile = new MIDIFile(data);
-    // Checking filepath doesn't work for dragged files. Force to true during development.
-    const useTrackLoops = filepath.includes('SoundFont MIDI');
+    // Disabled: 1x per-track CC 102/103 loop unrolling is handled inside MIDIFile.getEvents()
+    // so playback and the piano roll visualizer stay in sync and non-looping jingles play once.
+    const useTrackLoops = false;
     this.midiFilePlayer.load(midiFile, useTrackLoops);
+    const headroom = estimateMidiInitialGain(this.midiFilePlayer.events);
+    this.predictedFluidGain = headroom.gain;
+    this.fluidAutoGain = headroom.gain;
+    if (headroom.gain < 1.0 && this.getParameter('synthengine') === MIDI_ENGINE_LIBFLUIDLITE) {
+      const db = (20 * Math.log10(headroom.gain)).toFixed(1);
+      console.log(
+        'MIDIPlayer: predictive headroom attenuated FluidLite to %sx (%s dB) [p99=%s, peak=%s, voices=%d].',
+        headroom.gain.toFixed(2),
+        db,
+        headroom.p99Drive.toFixed(2),
+        headroom.peakDrive.toFixed(2),
+        headroom.maxVoices,
+      );
+    }
     this.midiFilePlayer.play();
 
     this.resume();
@@ -452,6 +598,8 @@ export default class MIDIPlayer extends Player {
     }
     this.activeAuditionPitches = [];
     this._wasStoppedBeforeAudition = false;
+    this.predictedFluidGain = 1.0;
+    this.fluidAutoGain = 1.0;
     if (this.midiFilePlayer) {
       this.midiFilePlayer.isAuditioning = false;
       this.midiFilePlayer.stop();
@@ -487,6 +635,7 @@ export default class MIDIPlayer extends Player {
     if (this.stopped) {
       this._wasStoppedBeforeAudition = true;
       this.stopped = false;
+      this.fluidAutoGain = 1.0;
     }
     if (this.midiFilePlayer) {
       this.midiFilePlayer.isAuditioning = true;
@@ -535,7 +684,8 @@ export default class MIDIPlayer extends Player {
   }
 
   togglePause() {
-    return this.midiFilePlayer.togglePause();
+    this.paused = this.midiFilePlayer.togglePause();
+    return this.paused;
   }
 
   getDurationMs() {
@@ -547,6 +697,8 @@ export default class MIDIPlayer extends Player {
   }
 
   seekMs(ms) {
+    this.silenceSamplesRemaining = 0;
+    this.trailingSilenceSamples = 0;
     return this.midiFilePlayer.setPosition(ms);
   }
 
@@ -684,18 +836,38 @@ export default class MIDIPlayer extends Player {
       case 'synthengine':
         value = parseInt(value, 10);
         this.midiFilePlayer.panic();
+        this.trailingSilenceSamples = 0;
         if (value === MIDI_ENGINE_WEBMIDI) {
           this.midiFilePlayer.setUseWebMIDI(true);
         } else {
           this.midiFilePlayer.setUseWebMIDI(false);
           core._tp_set_synth_engine(value);
+          if (value === MIDI_ENGINE_LIBFLUIDLITE) {
+            this.fluidAutoGain = this.predictedFluidGain;
+          }
         }
         break;
-      case 'soundfont':
+      case 'soundfont': {
+        const defaultSf = this.getParamDefault('soundfont');
+        if (value?.startsWith('user/') && !core.FS.analyzePath(`${SOUNDFONT_MOUNTPOINT}/${value}`).exists) {
+          console.warn('User soundfont "%s" not found locally; falling back to %s.', value, defaultSf);
+          value = defaultSf;
+          if (this.getParameter('soundfont') === value) break;
+        }
         const url = `${SOUNDFONT_URL_PATH}/${value}`;
-        ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${value}`, url)
-          .then(filename => this._loadSoundfont(filename));
+        const seq = ++this.soundfontLoadSeq;
+        this.soundfontLoadPromise = ensureEmscFileWithUrl(core, `${SOUNDFONT_MOUNTPOINT}/${value}`, url)
+          .then(filename => {
+            if (seq === this.soundfontLoadSeq) return this._loadSoundfont(filename, seq);
+          })
+          .catch(err => {
+            if (seq !== this.soundfontLoadSeq || value === defaultSf) throw err;
+            console.warn('Failed to load soundfont "%s" (%s); falling back to %s.', value, err.message, defaultSf);
+            this.setParameter('soundfont', defaultSf, isTransient);
+            return this.soundfontLoadPromise;
+          });
         break;
+      }
       case 'reverb':
         // TODO: call fluidsynth directly from JS, similar to chorus
         value = parseFloat(value);
@@ -738,10 +910,12 @@ export default class MIDIPlayer extends Player {
     }
   }
 
-  _loadSoundfont(filename) {
-    console.log('Loading soundfont %s...', filename);
-    this.muteAudioDuringCall(this.audioNode, () => {
+  _loadSoundfont(filename, seq = this.soundfontLoadSeq) {
+    return this.muteAudioDuringCall(this.audioNode, () => {
+      if (seq !== this.soundfontLoadSeq) return;
+      console.log('Loading soundfont %s...', filename);
       const err = core.ccall('tp_load_soundfont', 'number', ['string'], [filename]);
+      this.fluidAutoGain = this.predictedFluidGain;
       if (err !== -1) console.log('Loaded soundfont.');
     });
   }

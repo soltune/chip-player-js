@@ -1,6 +1,6 @@
 import autoBind from 'auto-bind';
 import Player from "./Player.js";
-import {CATALOG_PREFIX} from "../config";
+import { fetchCompanionFile, resolveCompanionUrl } from '../util';
 const encoding = require('encoding-japanese');
 
 const fileExtensions = [
@@ -606,9 +606,9 @@ export default class PSFPlayer extends Player {
         continue;
       }
 
-      const remotePath = this.lib.getAbsolutePath([CATALOG_PREFIX, fullFilename]);
+      const remoteUrl = resolveCompanionUrl(this.songUrl, this.lastLoadedFilepath, fullFilename);
       fetchTasks.push(new Promise((resolve, reject) => {
-        fetch(remotePath, {method: 'GET',})
+        fetchCompanionFile(remoteUrl)
             .then(response => {
               if (!response.ok) { // 404, 500.. missing pcm can be ignored for playing
                 reject(response.statusText);

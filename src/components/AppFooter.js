@@ -5,7 +5,8 @@ import FavoriteButton from './FavoriteButton';
 import { REPEAT_LABELS, SHUFFLE_LABELS } from '../Sequencer';
 import { UserContext } from './UserProvider';
 import DirectoryLink from './DirectoryLink';
-import { getUrlFromFilepath, pathJoin } from '../util';
+import Spinner from './Spinner';
+import { pathJoin } from '../util';
 
 function directoryLinkFromFilepath(filepath) {
   if (!filepath) return null;
@@ -24,6 +25,9 @@ function AppFooter(props) {
     currentSongNumSubtunes,
     currentSongSubtune,
     ejected,
+    songLoading,
+    showLoading,
+    loadingSongPath,
     imageUrl,
     infoTexts,
     md5,
@@ -32,6 +36,7 @@ function AppFooter(props) {
     shuffle,
     songId,
     songPath,
+    songUrl,
     subtitle,
     title,
     volume,
@@ -42,6 +47,7 @@ function AppFooter(props) {
     handleCycleRepeat,
     handleCycleShuffle,
     handleTimeSliderChange,
+    handleTimeSliderDrag,
     handleVolumeChange,
     sequencer,
     toggleInfo,
@@ -52,10 +58,13 @@ function AppFooter(props) {
     faves,
   } = useContext(UserContext);
 
-  const directoryLink = directoryLinkFromFilepath(songPath);
-  const songUrl = getUrlFromFilepath(songPath);
+  const activePath = showLoading ? loadingSongPath : songPath;
+  const directoryLink = directoryLinkFromFilepath(activePath);
+  const loadingTitle = loadingSongPath ? loadingSongPath.split('/').pop() : '';
   const subtuneText = `Tune ${currentSongSubtune + 1} of ${currentSongNumSubtunes}`;
   const isTracker = Boolean(songPath && /\.(mod|xm|s3m|it)$/i.test(songPath));
+  const transportDisabled = ejected && !songLoading;
+  const playPauseDisabled = ejected || songLoading;
 
   const handleToggleInfo = useCallback((e) => {
     e.preventDefault();
@@ -82,22 +91,22 @@ function AppFooter(props) {
           <button onClick={() => sequencer.prevSong()}
                   title="Previous"
                   className="box-button"
-                  disabled={ejected}>
+                  disabled={transportDisabled}>
             <span className="inline-icon icon-prev"/>
           </button>
           <button onClick={togglePause}
                   title={playPauseTitle}
                   className="box-button"
-                  disabled={ejected}>
+                  disabled={playPauseDisabled}>
             <span className={`inline-icon ${playPauseClass}`}/>
           </button>
           <button onClick={() => sequencer.nextSong()}
                   title="Next"
                   className="box-button"
-                  disabled={ejected}>
+                  disabled={transportDisabled}>
             <span className="inline-icon icon-next"/>
           </button>
-          {currentSongNumSubtunes > 1 &&
+          {!showLoading && currentSongNumSubtunes > 1 &&
             <>
               {songPath ?
                 <a style={{ color: 'var(--neutral4)' }}
@@ -138,7 +147,9 @@ function AppFooter(props) {
         <div style={{ display: 'flex', gap: 'var(--charW2)' }}>
           <TimeSlider
             paused={paused}
-            currentSongDurationMs={currentSongDurationMs}
+            songPath={songPath}
+            showLoading={showLoading}
+            currentSongDurationMs={showLoading ? 0 : currentSongDurationMs}
             getCurrentPositionMs={() => {
               // TODO: reevaluate this approach
               if (sequencer && sequencer.getPlayer()) {
@@ -146,6 +157,7 @@ function AppFooter(props) {
               }
               return 0;
             }}
+            onDrag={handleTimeSliderDrag}
             onChange={handleTimeSliderChange}/>
           <VolumeSlider
             onChange={(e) => {
@@ -159,47 +171,64 @@ function AppFooter(props) {
             title="Double-click or right-click to reset to 100%."
             value={volume}/>
         </div>
-        {!ejected &&
+        {(!ejected || showLoading) &&
           <div className="SongDetails">
-            {faves && songPath &&
+            {faves && activePath &&
               <FavoriteButton item={{
-                path: songPath,
-                songId: songId,
+                path: activePath,
+                songId: showLoading ? null : songId,
+                href: showLoading ? null : songUrl,
               }}/>}
             <div className="SongDetails-title">
-              {songPath ?
-                <>
-                  <a href={getCurrentSongLink()}
-                     title="Copy song link to clipboard"
-                     onClick={handleCopySongLink}>
-                    {title}{' '}
-                    <span className="inline-icon icon-copy"/>
-                  </a>
-                  <a href={songUrl}
-                     title="Download song">
-                    <span className="inline-icon icon-download"/>
-                  </a>
-                </>
+              {showLoading ?
+                loadingTitle
                 :
-                title
-              }
-              {infoTexts.length > 0 &&
-                <a onClick={handleToggleInfo} href="#" title="Display song information">
-                  тхт
-                </a>
-              }
-              {md5 && isTracker &&
-                <a href={`https://modsamplemaster.thegang.nu/module.php?md5=${md5}`}
-                   title="Look up this song on Mod Sample Master" target="_blank">
-                  msm
-                </a>
+                <>
+                  {songPath ?
+                    <>
+                      <a href={getCurrentSongLink()}
+                         title="Copy song link to clipboard"
+                         onClick={handleCopySongLink}>
+                        {title}{' '}
+                        <span className="inline-icon icon-copy"/>
+                      </a>
+                      {songUrl &&
+                        <a href={songUrl}
+                           title="Download song">
+                          <span className="inline-icon icon-download"/>
+                        </a>
+                      }
+                    </>
+                    :
+                    title
+                  }
+                  {infoTexts.length > 0 &&
+                    <a onClick={handleToggleInfo} href="#" title="Display song information">
+                      тхт
+                    </a>
+                  }
+                  {md5 && isTracker &&
+                    <a href={`https://modsamplemaster.thegang.nu/module.php?md5=${md5}`}
+                       title="Look up this song on Mod Sample Master" target="_blank">
+                      msm
+                    </a>
+                  }
+                </>
               }
             </div>
-            <div className="SongDetails-subtitle">{subtitle}</div>
+            <div className="SongDetails-subtitle">
+              {showLoading ?
+                <span className="SongDetails-loading" role="status" aria-live="polite">
+                  Loading...<Spinner/>
+                </span>
+                :
+                subtitle
+              }
+            </div>
             <div className="SongDetails-filepath">{directoryLink}</div>
           </div>}
       </div>
-      {imageUrl && <img alt="Cover art" className="AppFooter-art" src={imageUrl}/>}
+      {!showLoading && imageUrl && <img alt="Cover art" className="AppFooter-art" src={imageUrl}/>}
     </div>
   );
 }

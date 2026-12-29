@@ -1,6 +1,5 @@
 import Player from "./Player.js";
-import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin } from '../util';
-import { CATALOG_PREFIX } from '../config';
+import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin, resolveRelativeUrl } from '../util';
 import pathe from 'pathe';
 import autoBind from 'auto-bind';
 import chipImage from '../images/chip.png';
@@ -10,8 +9,19 @@ const fileExtensions = [
 ];
 const MOUNTPOINT = '/mdx';
 const INT16_MAX = Math.pow(2, 16) - 1;
+const DEFAULT_MAX_LOOPS = 3;
 
 export default class MDXPlayer extends Player {
+  paramDefs = [
+    {
+      id: 'indefinitePlayback',
+      label: 'Indefinite Playback',
+      type: 'toggle',
+      hint: 'Ignore track length metadata for looping tracks and loop indefinitely.',
+      defaultValue: false,
+    },
+  ];
+
   constructor(...args) {
     super(...args);
     autoBind(this);
@@ -23,9 +33,9 @@ export default class MDXPlayer extends Player {
     this.playerKey = 'mdx';
     this.name = 'Sharp X68000 MDX Player';
     this.speed = 1;
+    this.isOpen = false;
     this.mdxCtx = this.core._mdx_create_context();
     this.core._mdx_set_rate(this.sampleRate);
-    this.core._mdx_set_dir(this.mdxCtx, MOUNTPOINT);
     this.fileExtensions = fileExtensions;
     this.buffer = this.core._malloc(this.bufferSize * 4); // 2 ch, 16-bit
   }
@@ -38,8 +48,8 @@ export default class MDXPlayer extends Player {
     this.filepathMeta = Player.metadataFromFilepath(filename);
     const dir = pathe.dirname(filename);
     const mdxFilename = pathJoin(MOUNTPOINT, filename);
-    // First, write PDX sample files into Emscripten filesystem.
-    return ensureEmscFileWithData(this.core, mdxFilename, data)
+    // First, write MDX track into Emscripten filesystem (transient; keep .pdx cached in IDBFS).
+    return ensureEmscFileWithData(this.core, mdxFilename, data, /*forceWrite=*/false, /*syncToIdb=*/false)
       .then(() => {
         if (loadSignal.aborted) return;
         const pdx = this.core.ccall(
@@ -49,16 +59,23 @@ export default class MDXPlayer extends Player {
         );
         if (pdx) {
           const pdxFilename = pathJoin(MOUNTPOINT, dir, pdx);
-          // Force upper case in the URL, as the entire MDX archive is upper case.
-          // MDX files were authored on old case-insensitive filesystems, but
-          // the music server filesystem (and URLs in general) are case-sensitive.
-          const pdxUrl = pathJoin(CATALOG_PREFIX, dir, pdx.toUpperCase());
-          // Write MDX file into Emscripten filesystem.
-          // Fork: continue even if the PDX sample file fails to download.
-          return ensureEmscFileWithUrl(this.core, pdxFilename, pdxUrl)
-            .catch((e) => {
-              console.warn('PDX load failed; playing without samples.', pdxUrl, e);
-            });
+          // MDX files were authored on case-insensitive filesystems, while servers
+          // are case-sensitive (local archive uses UPPERCASE, Modland uses mixed/lowercase).
+          const candidates = [...new Set([pdx, pdx.toUpperCase(), pdx.toLowerCase()])];
+          return (async () => {
+            let lastErr;
+            for (const candidate of candidates) {
+              if (loadSignal.aborted) return;
+              const pdxUrl = resolveRelativeUrl(this.songUrl, candidate);
+              try {
+                return await ensureEmscFileWithUrl(this.core, pdxFilename, pdxUrl, loadSignal);
+              } catch (e) {
+                lastErr = e;
+              }
+            }
+            // Fork: continue even if the PDX sample file fails to download.
+            console.warn('PDX load failed; playing without samples.', pdx, lastErr);
+          })();
         }
       })
       .then(() => {
@@ -68,21 +85,24 @@ export default class MDXPlayer extends Player {
           err = this.core.ccall(
             'mdx_open', 'number',
             ['number', 'string', 'string'],
-            [this.mdxCtx, mdxFilename, null],
+            [this.mdxCtx, mdxFilename, MOUNTPOINT],
           );
 
           if (err !== 0) {
             console.error("mdx_load_file failed. error code: %d", err);
             throw Error('mdx_load_file failed');
           }
-          this.mdxOpen = true;
+          this.isOpen = true;
 
           // Metadata
-          const ptr = this.core._malloc(256);
+          const titleBufLen = 1024;
+          const ptr = this.core._malloc(titleBufLen);
           this.core._mdx_get_title(this.mdxCtx, ptr);
-          const buf = this.core.HEAPU8.subarray(ptr, ptr + 256);
-          const len = buf.indexOf(0);
+          const buf = this.core.HEAPU8.subarray(ptr, ptr + titleBufLen);
+          const nullIdx = buf.indexOf(0);
+          const len = nullIdx === -1 ? buf.length : nullIdx;
           const title = new TextDecoder("shift-jis").decode(buf.subarray(0, len));
+          if (this.core._free) this.core._free(ptr);
           this.metadata = { title: title || pathe.basename(filename) };
 
           this.resolveParamValues(persistedSettings);
@@ -105,6 +125,9 @@ export default class MDXPlayer extends Player {
 
     const next = this.core._mdx_calc_sample(this.mdxCtx, this.buffer, this.bufferSize);
     if (next === 0) {
+      for (ch = 0; ch < channels.length; ch++) {
+        channels[ch].fill(0);
+      }
       this.handleSongEnd();
       return;
     }
@@ -135,6 +158,9 @@ export default class MDXPlayer extends Player {
   }
 
   getDurationMs() {
+    if (this.core._mdx_get_length_ms) {
+      return this.core._mdx_get_length_ms(this.mdxCtx);
+    }
     return this.core._mdx_get_length(this.mdxCtx) * 1000;
   }
 
@@ -198,14 +224,27 @@ export default class MDXPlayer extends Player {
     );
   }
 
+  setParameter(id, value) {
+    switch (id) {
+      case 'indefinitePlayback':
+        value = !!value;
+        this.params[id] = value;
+        if (this.mdxCtx && this.core._mdx_set_max_loop) {
+          this.core._mdx_set_max_loop(this.mdxCtx, value ? 0 : DEFAULT_MAX_LOOPS);
+        }
+        break;
+      default:
+    }
+  }
+
   stop() {
     super.stop();
-    // Fork: mdx_close() frees the song; calling it twice, or before mdx_open(),
+    // mdx_close() frees the song; calling it twice, or before mdx_open(),
     // crashes the wasm heap. The Sequencer stops a player again before the next
     // song, right after a natural end already stopped it.
-    if (this.mdxOpen) {
-      this.mdxOpen = false;
+    if (this.isOpen) {
       this.core._mdx_close(this.mdxCtx);
+      this.isOpen = false;
     }
     console.debug('MDXPlayer.stop()');
   }

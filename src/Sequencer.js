@@ -2,7 +2,6 @@ import axios from 'redaxios';
 import autoBind from 'auto-bind';
 import EventEmitter from 'events';
 import shuffle from 'lodash/shuffle';
-import { getUrlFromFilepath } from './util';
 
 export const REPEAT_OFF = 0;
 export const REPEAT_ALL = 1;
@@ -29,6 +28,9 @@ export default class Sequencer extends EventEmitter {
     this.currIdx = 0;
     this.context = null;
     this.currSongPath = null;
+    this.currSongUrl = null;
+    this.songLoading = false;
+    this.loadingSongPath = null;
     this.shuffle = SHUFFLE_OFF;
     this.shuffleOrder = [];
     this.repeat = REPEAT_OFF;
@@ -52,14 +54,20 @@ export default class Sequencer extends EventEmitter {
     this.currIdx = 0;
     this.context = null;
     this.currSongPath = null;
+    this.currSongUrl = null;
     this.currSongBuffer = null;
+    this.songLoading = false;
+    this.loadingSongPath = null;
     if (this.player) {
       this.player.stop();
       this.player = null;
     }
     this.emit('sequencerStateUpdate', {
       songPath: null,
+      songUrl: null,
       songBuffer: null,
+      songLoading: false,
+      loadingSongPath: null,
       ejected: true,
     });
   }
@@ -70,15 +78,25 @@ export default class Sequencer extends EventEmitter {
 
   handlePlayerSongEnd() {
     this.currSongPath = null;
+    this.currSongUrl = null;
     this.currSongBuffer = null;
+    this.songLoading = false;
+    this.loadingSongPath = null;
     if (this.context) {
       this.nextSong();
     }
   }
 
   handlePlayerError(e) {
+    this.songLoading = false;
+    this.loadingSongPath = null;
     this.emit('playerError', e);
     if (this.context && this.player) {
+      this.emit('sequencerStateUpdate', {
+        songLoading: false,
+        loadingSongPath: null,
+        paused: true,
+      });
       clearTimeout(this.playerErrorAdvanceTimer);
       this.playerErrorAdvanceTimer = setTimeout(this.nextSong, ERROR_DELAY_MS);
     } else {
@@ -93,9 +111,14 @@ export default class Sequencer extends EventEmitter {
       this.playerErrorAdvanceTimer = null;
     }
 
+    this.songLoading = false;
+    this.loadingSongPath = null;
     this.emit('sequencerStateUpdate', {
       songPath: this.currSongPath,
+      songUrl: this.currSongUrl,
       songBuffer: this.currSongBuffer,
+      songLoading: false,
+      loadingSongPath: null,
       ejected: false,
       ...playerState,
     });
@@ -199,14 +222,25 @@ export default class Sequencer extends EventEmitter {
     return this.currSongPath;
   }
 
+  getCurrSongUrl() {
+    return this.currSongUrl;
+  }
+
   getSubtune() {
     return this.player.getSubtune();
   }
 
-  playSong(filepath, subtune = 0) {
+  playSong(song, subtune = 0) {
+    const { path: filepath, href: songUrl = null } = song || {};
+
     this.currSongBuffer = null;
     if (this.player !== null) {
       this.player.stop();
+    }
+
+    if (!filepath) {
+      this.emit('playerError', 'No song path provided.');
+      return;
     }
 
     // Find a player that can play this filetype
@@ -219,29 +253,59 @@ export default class Sequencer extends EventEmitter {
     this.player = player;
     this.player.setLooping(this.repeat === REPEAT_ONE);
     const loadSignal = player.beginLoad();
+    player.songUrl = songUrl;
     player.fetchCatalogMetadata(filepath, loadSignal);
 
     // Optional call: upstream's lifecycle tests use plain player doubles.
     if (this.player.isStreaming?.()) {
       // Fork: StreamPlayer consumes the URL directly instead of a fetched buffer.
-      const url = filepath.startsWith('http') ? filepath : getUrlFromFilepath(filepath);
+      if (!songUrl) {
+        this.handlePlayerError(`Missing audio URL: ${filepath}`);
+        return;
+      }
+      this.songLoading = true;
+      this.loadingSongPath = filepath;
+      this.emit('sequencerStateUpdate', {
+        songLoading: true,
+        loadingSongPath: filepath,
+        paused: true,
+      });
       this.currSongPath = filepath;
+      this.currSongUrl = songUrl;
       // Optional chaining: test doubles may not return a promise.
-      this.player.loadData(url, filepath)?.catch?.(e => {
+      this.player.loadData(songUrl, filepath)?.catch?.(e => {
         if (loadSignal.aborted) return;
         console.error(`Unable to play ${filepath}.`, e);
         this.handlePlayerError(`Unable to play ${filepath} (${e.message}).`);
       });
     } else if (filepath.startsWith('local/')) {
+      this.songLoading = true;
+      this.loadingSongPath = filepath;
+      this.emit('sequencerStateUpdate', {
+        songLoading: true,
+        loadingSongPath: filepath,
+        paused: true,
+      });
       const buffer = this.localFilesManager.read(filepath);
       this.currSongPath = filepath;
+      this.currSongUrl = null;
       this.playSongBuffer(player, filepath, buffer, subtune, loadSignal);
     } else {
-      // Normalize url - paths are assumed to live under CATALOG_PREFIX
-      const url = filepath.startsWith('http') ? filepath : getUrlFromFilepath(filepath);
+      if (!songUrl) {
+        this.handlePlayerError(`Missing audio URL: ${filepath}`);
+        return;
+      }
+
+      this.songLoading = true;
+      this.loadingSongPath = filepath;
+      this.emit('sequencerStateUpdate', {
+        songLoading: true,
+        loadingSongPath: filepath,
+        paused: true,
+      });
 
       // Fetch the song file (cancelable request)
-      axios.get(url, {
+      axios.get(songUrl, {
           responseType: 'arrayBuffer',
           // redaxios does not forward signal to fetch.
           fetch: (url, options) => fetch(url, { ...options, signal: loadSignal }),
@@ -249,6 +313,7 @@ export default class Sequencer extends EventEmitter {
         .then(res => {
           if (loadSignal.aborted) return;
           this.currSongPath = filepath;
+          this.currSongUrl = songUrl;
           this.playSongBuffer(player, filepath, res.data, subtune, loadSignal);
         })
         .catch(e => {

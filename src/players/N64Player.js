@@ -1,6 +1,5 @@
 import Player from "./Player.js";
-import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin } from '../util';
-import { CATALOG_PREFIX } from '../config';
+import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin, resolveRelativeUrl } from '../util';
 import { parsePSF } from '../psf';
 import pathe from 'pathe';
 import autoBind from 'auto-bind';
@@ -49,11 +48,11 @@ export default class N64Player extends Player {
     const dir = pathe.dirname(filename);
     const fsFilename = pathJoin(MOUNTPOINT, filename);
     const filePromises = [
-      ensureEmscFileWithData(this.core, fsFilename, data),
+      ensureEmscFileWithData(this.core, fsFilename, data, /*forceWrite=*/false, /*syncToIdb=*/false),
       ...psf.libraries.map(usflib => {
         const fsUsflibFilename = pathJoin(MOUNTPOINT, dir, usflib);
-        const url = pathJoin(CATALOG_PREFIX, dir, usflib);
-        return ensureEmscFileWithUrl(this.core, fsUsflibFilename, url);
+        const url = resolveRelativeUrl(this.songUrl, usflib);
+        return ensureEmscFileWithUrl(this.core, fsUsflibFilename, url, loadSignal);
       }),
     ];
 

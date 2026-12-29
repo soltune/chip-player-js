@@ -39,6 +39,7 @@ export default class Visualizer extends PureComponent {
     this.freqCanvasRef = React.createRef();
     this.specCanvasRef = React.createRef();
     this.pianoKeysRef = React.createRef();
+    this.pianoRollRef = React.createRef();
   }
 
   componentDidMount() {
@@ -58,6 +59,10 @@ export default class Visualizer extends PureComponent {
     if (!isMidi) {
       this.spectrogram.setPaused(this.props.visible ? this.props.paused : true);
     }
+  }
+
+  componentWillUnmount() {
+    this.spectrogram?.setPaused(true);
   }
 
   isCurrentSongMidi() {
@@ -100,6 +105,11 @@ export default class Visualizer extends PureComponent {
     const speed = parseInt(e.target.value, 10);
     this.setState({ speed: speed });
     this.spectrogram.setSpeed(speed);
+  };
+
+  setScrubPositionMs = (ms) => {
+    if (!this.props.visible && ms !== null) return;
+    this.pianoRollRef.current?.setScrubPositionMs(ms);
   };
 
   getAudioLatencyMs = () => {
@@ -173,7 +183,7 @@ export default class Visualizer extends PureComponent {
                 }
               </div>
             }
-            <div title="Vertical scrolling speed (pixels per frame)">
+            <div title="Vertical scrolling speed">
               <span className='VisualizerParams-label'>Speed:</span>
               {
                 SPEEDS.map((speed, i) =>
@@ -195,6 +205,7 @@ export default class Visualizer extends PureComponent {
         {/* Piano Roll visualizer for MIDI files */}
         {isMidi && (
           <PianoRollVisualizer
+            ref={this.pianoRollRef}
             width={this.props.theaterMode ? '100%' : VIS_WIDTH}
             midiData={this.props.midiData}
             getCurrentPositionMs={this.props.getCurrentPositionMs}

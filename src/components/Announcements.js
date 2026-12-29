@@ -16,6 +16,10 @@ export default function Announcements() {
 ╚═════════════════╝
 `}
       </p>
+      <h3>2026-12-03</h3>
+      <p>
+        Added external catalog support, starting with <Link to="/browse/modarchive.org">modarchive.org</Link> — bringing 177,000 tracker modules to the catalog.
+      </p>
       <h3>2026-11-11</h3>
       <p>
         Added <Link to="/browse/Famitracker Forum Archive (NSF)">Famitracker Forum Archives</Link> with 20k new NSF songs.
@@ -97,7 +101,7 @@ export default function Announcements() {
         Hosting has been migrated from Github Pages to a real server.
         Catalog metadata migrated to SQLite. Enables OpenGraph previews for shared links (<span
         className="inline-icon icon-copy"></span>) such as <a
-        href="https://chiptune.app/?play=FxRGEmqx">https://chiptune.app/?play=FxRGEmqx</a>.
+        href="https://chiptune.app/?play=m92YDS9V">https://chiptune.app/?play=m92YDS9V</a>.
       </p>
       <h3>2025-12-13</h3>
       <p>

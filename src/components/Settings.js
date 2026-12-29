@@ -2,7 +2,9 @@ import React, { memo, useCallback, useContext } from 'react';
 import PlayerParams from './PlayerParams';
 import GlobalParams from './GlobalParams';
 import { IMPULSE_MODELS } from '../effects/Reverb';
+import Spinner from './Spinner';
 import { UserContext } from "./UserProvider";
+import { BRIR_MODELS, DEFAULT_HEADPHONE_MIX, DEFAULT_HEADPHONE_MODE } from '../config';
 
 const themes = [
   {
@@ -47,11 +49,14 @@ function Settings(props) {
     handleReverbClick,
     handleReverbGainChange,
     handleOrderClick,
+    headphoneLoading,
   } = props;
 
   const { settings, updateSettings } = useContext(UserContext);
   const theme = settings?.theme;
   const silenceDuration = settings?.silenceDuration ?? -1;
+  const headphoneMode = settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+  const headphoneMix = settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
 
   const handleThemeChange = useCallback((e) => {
     updateSettings({ theme: e.target.value });
@@ -59,6 +64,20 @@ function Settings(props) {
 
   const handleSilenceDurationChange = useCallback((e) => {
     updateSettings({ silenceDuration: Number(e.target.value) });
+  }, [updateSettings]);
+
+  const handleHeadphoneModeChange = useCallback((e) => {
+    updateSettings({ headphoneMode: e.target.value });
+  }, [updateSettings]);
+
+  const handleHeadphoneMixChange = useCallback((e) => {
+    updateSettings({ headphoneMix: parseFloat(e.target.value) });
+  }, [updateSettings]);
+
+  const handleResetHeadphoneMix = useCallback((e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    updateSettings({ headphoneMix: DEFAULT_HEADPHONE_MIX });
   }, [updateSettings]);
 
   return (
@@ -108,6 +127,46 @@ function Settings(props) {
           )}
         </select>
       </span>
+      <span className='PlayerParams-param'>
+        <label
+          htmlFor='headphoneMode'
+          title='Binaural room simulation (BRIR) for natural speaker-like stereo imaging on headphones'
+          className="PlayerParams-label-wide">
+          Headphone Mode:{' '}
+        </label>
+        <select
+          id='headphoneMode'
+          onChange={handleHeadphoneModeChange}
+          value={headphoneMode}>
+          {BRIR_MODELS.map(option =>
+            <option key={option.value} value={option.value}>{option.label}</option>
+          )}
+        </select>
+        {headphoneLoading && <Spinner />}
+      </span>
+      {headphoneMode !== DEFAULT_HEADPHONE_MODE && (
+        <span className='PlayerParams-param'>
+          <label
+            htmlFor='headphoneMix'
+            title='Wet/Dry balance for Headphone Mode (double-click or right-click to reset to 100%)'
+            className="PlayerParams-label-wide">
+            Headphone Mix:{' '}
+          </label>
+          <input
+            id='headphoneMix'
+            type='range'
+            min={0}
+            max={1}
+            step={0.05}
+            onChange={handleHeadphoneMixChange}
+            onDoubleClick={handleResetHeadphoneMix}
+            onContextMenu={handleResetHeadphoneMix}
+            value={headphoneMix}
+          />
+          {' '}
+          {Math.round(headphoneMix * 100)}%
+        </span>
+      )}
       <GlobalParams
         boost={boost}
         order={order}

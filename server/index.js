@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.TZ = process.env.TZ || 'America/Los_Angeles';
 
 /**
  *
@@ -16,17 +17,20 @@ const { createProxyMiddleware } = require('http-proxy-middleware');
 const { LRUCache } = require('lru-cache');
 const path = require('path');
 const { performance } = require('perf_hooks');
-const { Canvas, loadImage } = require('skia-canvas');
 const axios = require('axios');
 const axiosRetry = require('axios-retry').default;
 const { XMLParser } = require('fast-xml-parser');
 
+const { createPreviewRenderer } = require('./preview-renderer');
+
 const { dbStatements } = require('./database.js');
+const { SOURCES, resolveAudioUrl } = require('./sources');
 const { getDashboardStats } = require('./dashboard-stats');
 const { resolveDirectoryMetadata, escapeHtml, safeJsonLd } = require('./directory-metadata');
 const { requireAuth, optionalAuth } = require('./middleware/auth.js');
 const { validate } = require('./middleware/validate');
 const { SettingsSchema, FavoriteSchema, PlaybackSchema } = require('./schemas');
+const { anonymizeIp } = require('./utils/anonymize-ip');
 
 const {
   searchStmt,
@@ -36,11 +40,14 @@ const {
   getSidMetadataByHashStmt,
   getSidMetadataByPathStmt,
   getTextContentStmt,
-  getShuffleStmt,
+  getShuffleAllStmt,
+  getShufflePrefixStmt,
   getTotalStmt,
   getSongByPathStmt,
   getSongByIdStmt,
   getSongImageByIdStmt,
+  getSongByOldIdStmt,
+  getSongImageByOldIdStmt,
 
   getFavoritesStmt,
   addFavoriteByPathStmt,
@@ -61,21 +68,24 @@ const {
 // --- Configuration ---
 const {
   LOCAL_CATALOG_ROOT,
+  LOCAL_CATALOG_URL,
   LOCAL_SOUNDFONT_ROOT,
   LOCAL_CLIENT_BUILD_ROOT,
   BROWSE_LOCAL_FILESYSTEM,
+  IP_HASH_SECRET,
   NODE_ENV,
 } = process.env;
 const hostname = '0.0.0.0';
 const port = process.env.PORT || 8080;
 const browseLocalFilesystem = BROWSE_LOCAL_FILESYSTEM === 'true';
 const isDev = NODE_ENV === 'development';
+const localCatalogUrl = LOCAL_CATALOG_URL || (isDev ? 'http://localhost:8080/catalog' : 'https://gifx.co/music');
 const WDS_PORT = 3000; // Port where Webpack Dev Server runs
 const indexFilename = 'index.template.html';
 const chipPlayerPng = 'chip-player-1200x640.png';
 const logoPng = 'chip-player-logo.png';
 
-if (!LOCAL_CATALOG_ROOT || !LOCAL_CLIENT_BUILD_ROOT) {
+if (!LOCAL_CATALOG_ROOT || !LOCAL_CLIENT_BUILD_ROOT || !IP_HASH_SECRET) {
   console.error('Missing required environment variables. See .env file for details.');
   process.exit(1);
 }
@@ -104,6 +114,7 @@ if (isDev) {
       return (
         pathname.endsWith('.mp3') ||
         pathname.endsWith('.wasm') ||
+        pathname.startsWith('/brir/') ||
         pathname.startsWith('/static') ||
         pathname.startsWith('/ws') ||
         pathname.startsWith('/sockjs-node') ||
@@ -112,7 +123,7 @@ if (isDev) {
     },
     on: {
       proxyRes: (proxyRes, req) => {
-        if (req.url.match(/\.(ttf|woff|woff2|eot|mp3)$/)) {
+        if (req.url.match(/\.(ttf|woff|woff2|eot|mp3|wav)$/)) {
           proxyRes.headers['cache-control'] = 'public, max-age=31536000, immutable';
         }
       },
@@ -125,6 +136,17 @@ if (isDev) {
   // app.use(express.static(path.join(__dirname, LOCAL_CLIENT_BUILD_ROOT)));
 }
 
+const formatSearchItem = ({ file, song_id, source_id, external_id, filename }) => ({
+  file,
+  song_id,
+  href: resolveAudioUrl({ path: file, source_id, external_id, filename }, localCatalogUrl),
+});
+
+const formatSongRef = (row) => ({
+  path: row.path,
+  href: resolveAudioUrl(row, localCatalogUrl),
+});
+
 // Prepopulate searchMap for all 1- and 2-letter queries
 const searchMap = new Map();
 console.log('Pre-populating search map for 1- and 2-letter queries...');
@@ -133,11 +155,11 @@ console.log('Pre-populating search map for 1- and 2-letter queries...');
     await new Promise(resolve => setTimeout(resolve, 100));
     process.stdout.write(char1);
     const query = char1;
-    const items = searchStmt.all(`${query}*`, 50);
+    const items = searchStmt.all(`${query}*`, 50).map(formatSearchItem);
     searchMap.set(query, items);
     for (let char2 of [...'abcdefghijklmnopqrstuvwxyz']) {
       const query = char1 + char2;
-      const items = searchStmt.all(`${query}*`, 50);
+      const items = searchStmt.all(`${query}*`, 50).map(formatSearchItem);
       searchMap.set(query, items);
     }
   }
@@ -177,6 +199,11 @@ const cache15Min = (req, res, next) => {
   next();
 };
 
+const noCache = (req, res, next) => {
+  res.header('Cache-Control', 'no-cache');
+  next();
+};
+
 const fixSidMimeType = (req, res, next) => {
   if (req.path.endsWith('.sid')) res.type('audio/prs.sid');
   next();
@@ -186,42 +213,16 @@ const fixSidMimeType = (req, res, next) => {
 
 app.use('/api', router);
 
-// --- Preview Image Cache ---
+// --- Preview Image Cache & Renderer ---
 const previewCache = new LRUCache({
   max: 25,
 });
-
-let bgImage = null;
-async function getBgImage() {
-  if (bgImage) return bgImage;
-  
-  let bgPath = path.join(LOCAL_CLIENT_BUILD_ROOT, chipPlayerPng);
-  try {
-    await fs.access(bgPath);
-  } catch (e) {
-    // Fallback for development or if build is missing
-    bgPath = path.join(__dirname, `../public/${chipPlayerPng}`);
-  }
-  
-  bgImage = await loadImage(bgPath);
-  return bgImage;
-}
-
-let logoImage = null;
-async function getLogoImage() {
-  if (logoImage) return logoImage;
-
-  let logoPath = path.join(LOCAL_CLIENT_BUILD_ROOT, logoPng);
-  try {
-    await fs.access(logoPath);
-  } catch (e) {
-    // Fallback for development or if build is missing
-    logoPath = path.join(__dirname, `../public/${logoPng}`);
-  }
-
-  logoImage = await loadImage(logoPath);
-  return logoImage;
-}
+const { renderPreview } = createPreviewRenderer({
+  clientBuildRoot: LOCAL_CLIENT_BUILD_ROOT,
+  publicDir: path.join(__dirname, '../public'),
+  chipPlayerPng,
+  logoPng,
+});
 
 app.get('/preview', cache1Hour, async (req, res) => {
   const songId = Array.isArray(req.query.s) ? req.query.s[0] : req.query.s;
@@ -230,94 +231,35 @@ app.get('/preview', cache1Hour, async (req, res) => {
   }
 
   try {
-    const song = getSongImageByIdStmt.get(`${songId}*`);
+    // Temporary legacy SHA-256 fallback (safe to remove after ~1 year)
+    const song = getSongImageByIdStmt.get(`${songId}*`) || getSongImageByOldIdStmt.get(`${songId}*`);
     let imageUrl = null;
 
-    // getting crazy here ···
     if (song) {
       if (song.image_path) {
         imageUrl = path.join(LOCAL_CATALOG_ROOT, song.image_path);
-      }
-      else if (song.path && song.path.endsWith('.sid')) {
-        const sidMeta = getSidMetadataByPathStmt.get('_'+song.path);
+      } else if (song.source_id === SOURCES.LOCAL && song.path && song.path.endsWith('.sid')) {
+        const sidMeta = getSidMetadataByPathStmt.get('_' + song.path);
         if (sidMeta) {
           imageUrl = await getCsdbImageUrl(sidMeta.csdbid);
         }
       }
     }
 
-    // Check cache if we have a song image path
-    if (song && imageUrl) {
+    if (imageUrl) {
       const cachedBuffer = previewCache.get(imageUrl);
       if (cachedBuffer) {
-        res.header('Content-Type', 'image/png');
+        res.header('Content-Type', 'image/jpeg');
         return res.send(cachedBuffer);
       }
     }
 
-    const bg = await getBgImage();
-    const logo = await getLogoImage();
-    const canvas = new Canvas(bg.width, bg.height);
-    const ctx = canvas.getContext('2d');
-    
-    // Draw background
-    ctx.drawImage(bg, 0, 0);
-
-    if (song && imageUrl) {
-      try {
-        const songImage = await loadImage(imageUrl);
-        
-        // Calculate dimensions to fit 80% of width or height
-        const maxWidth = canvas.width * 0.8;
-        const maxHeight = canvas.height * 0.8;
-        
-        let drawWidth = songImage.width;
-        let drawHeight = songImage.height;
-        
-        const scaleX = maxWidth / drawWidth;
-        const scaleY = maxHeight / drawHeight;
-        const scale = Math.min(scaleX, scaleY);
-        
-        drawWidth *= scale;
-        drawHeight *= scale;
-
-        const logoWidth = 280;
-        const logoOverlap = 36; // Amount of logo overlapping the song image
-        const offset = logoWidth - logoOverlap;
-
-        // Center the image + logo horizontally
-        const x = (canvas.width - drawWidth - offset) / 2;
-        const y = (canvas.height - drawHeight) / 2;
-
-        // Draw semi-transparent overlay
-        ctx.fillStyle = '#00008080';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        // Draw yellow outline with dropshadow
-        ctx.fillStyle = '#ffffff';
-        ctx.shadowColor = '#000040';
-        ctx.shadowBlur = 60;
-        ctx.shadowOffsetY = 15;
-        const lw = 5;
-        ctx.fillRect(x - lw + offset, y - lw, drawWidth + lw * 2, drawHeight + lw * 2);
-        ctx.fillRect(x - lw + offset, y - lw, drawWidth + lw * 2, drawHeight + lw * 2);
-        ctx.shadowColor = 'transparent';
-
-        ctx.drawImage(songImage, x + offset, y, drawWidth, drawHeight);
-        ctx.drawImage(logo, x, 180, 280, 280);
-      } catch (e) {
-        console.error('Error loading song image:', e);
-      }
-    }
-
-    const buffer = await canvas.toBuffer('png');
-    
-    // Cache the result if we have a song image path
-    if (song && imageUrl) {
+    const { buffer, isDefault } = await renderPreview(imageUrl);
+    if (imageUrl && !isDefault) {
       previewCache.set(imageUrl, buffer);
     }
 
-    res.header('Content-Type', 'image/png');
+    res.header('Content-Type', 'image/jpeg');
     res.send(buffer);
   } catch (e) {
     console.error('Preview generation error:', e);
@@ -346,7 +288,7 @@ router.get('/search', cache1Hour, (req, res) => {
     const ftsQuery = sanitizedQuery.trim().split(/\s+/).map(term => `${term}*`).join(' ');
 
     try {
-      items = searchStmt.all(ftsQuery, limit);
+      items = searchStmt.all(ftsQuery, limit).map(formatSearchItem);
     } catch (e) {
       console.error('Search error:', e.message);
     }
@@ -370,12 +312,12 @@ router.get('/total', cache1Hour, (req, res) => {
 });
 
 /**
- * Returns: { items: [ path, ... ], total }
+ * Returns: { items: [ { path, href }, ... ], total }
  */
 router.get('/random', (req, res) => {
   const parsedLimit = parseInt(req.query.limit, 10);
   const limit = Math.min(Math.max(isNaN(parsedLimit) ? 1 : parsedLimit, 1), 100);
-  const items = getShuffleStmt.all('/%', limit);
+  const items = getShuffleAllStmt.all(limit).map(formatSongRef);
   res.json({
     items: items,
     total: items.length,
@@ -383,16 +325,17 @@ router.get('/random', (req, res) => {
 });
 
 /**
- * Returns: { items: [ path, ... ], total }
+ * Returns: { items: [ { path, href }, ... ], total }
  */
 router.get('/shuffle', (req, res) => {
   const parsedLimit = parseInt(req.query.limit, 10);
   const limit = Math.min(Math.max(isNaN(parsedLimit) ? 100 : parsedLimit, 1), 500);
   const rawPath = Array.isArray(req.query.path) ? req.query.path[0] : (req.query.path || '');
-  let reqPath = rawPath.replace(/\\/g, '/').replace(/^\/+/g, '');
-  if (reqPath !== '') reqPath += '/';
-  const escapedPath = reqPath.replace(/[\\%_]/g, '\\$&');
-  const items = getShuffleStmt.pluck().all(`${escapedPath}%`, limit);
+  const reqPath = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const rows = reqPath === ''
+    ? getShuffleAllStmt.all(limit)
+    : getShufflePrefixStmt.all(`${reqPath}/`, `${reqPath}0`, limit);
+  const items = rows.map(formatSongRef);
 
   res.json({
     items: items,
@@ -423,15 +366,18 @@ router.get('/browse', cache1Hour, async (req, res) => {
           const ext = path.extname(file.name).toLowerCase().slice(1);
           return (file.isDirectory() || (file.isFile() && FORMATS.includes(ext)));
         })
-        .map((file, i) => {
+        .map((file) => {
+          const isDir = file.isDirectory();
+          const entryPath = cleanPath ? `${cleanPath}/${file.name}` : file.name;
           return {
-            path: path.join(cleanPath, file.name),
+            path: entryPath,
             size: 0,
             mtime: 0,
-            type: file.isDirectory() ? 'directory' : 'file',
-            idx: file.isDirectory() ? null : (idx++),
+            type: isDir ? 'directory' : 'file',
+            idx: isDir ? null : (idx++),
             count: 0,
-          }
+            href: isDir ? null : resolveAudioUrl({ path: entryPath, source_id: SOURCES.LOCAL }, localCatalogUrl),
+          };
         });
       res.json(result);
     } catch (e) {
@@ -444,16 +390,26 @@ router.get('/browse', cache1Hour, async (req, res) => {
     if (dirRow) {
       const children = getDirChildrenStmt.all(dirRow.id, dirRow.id);
 
-      const result = children.map((child) => ({
-        path: normalizedPath ? `${normalizedPath}/${child.path}` : child.path,
-        type: child.type,
-        size: child.size,
-        mtime: typeof child.mtime === 'string' ? new Date(child.mtime).getTime() / 1000 : 0,
-        idx: child.type === 'directory' ? null : (idx++),
-        count: child.count || 0,
-        songId: child.song_id,
-        url: child.type === 'directory' ? null : `/?play=${encodeURIComponent(child.song_id)}`,
-      }));
+      const result = children.map((child) => {
+        const entryPath = normalizedPath ? `${normalizedPath}/${child.path}` : child.path;
+        const isDir = child.type === 'directory';
+        return {
+          path: entryPath,
+          type: child.type,
+          size: child.size,
+          mtime: typeof child.mtime === 'string' ? new Date(child.mtime).getTime() / 1000 : null,
+          idx: isDir ? null : (idx++),
+          count: child.count || 0,
+          songId: child.song_id,
+          href: isDir ? null : resolveAudioUrl({
+            path: entryPath,
+            source_id: child.source_id,
+            external_id: child.external_id,
+            filename: child.path,
+          }, localCatalogUrl),
+          url: isDir ? null : `/?play=${encodeURIComponent(child.song_id)}`,
+        };
+      });
 
       res.json(result);
     } else {
@@ -563,18 +519,13 @@ router.get('/metadata', cache1Hour, (req, res, next) => {
       } catch (e) {}
     }
 
-    // TODO: these should probably be imagePath and soundfontPath, resolved to full URLs on the client.
-    let imageUrl = null;
-    if (meta.image_path) {
-      const parts = meta.image_path.split('/');
-      imageUrl = parts.map(encodeURIComponent).join('/');
-    }
+    const imageUrl = meta.image_path
+      ? resolveAudioUrl({ path: meta.image_path, source_id: SOURCES.LOCAL }, localCatalogUrl)
+      : null;
 
-    let soundfont = null;
-    if (meta.soundfont) {
-      const parts = meta.soundfont.split('/');
-      soundfont = parts.map(encodeURIComponent).join('/');
-    }
+    const soundfont = meta.source_id === SOURCES.LOCAL && meta.soundfont
+      ? resolveAudioUrl({ path: meta.soundfont, source_id: SOURCES.LOCAL }, localCatalogUrl)
+      : null;
 
     res.json({
       songId: meta.song_id,
@@ -598,7 +549,8 @@ router.post('/playback',
 
   try {
     const now = Math.floor(Date.now() / 1000);
-    insertPlaybackStmt.run(req.userId, req.ip, songId, now, durationMs);
+    const hashedIp = anonymizeIp(req.ip, IP_HASH_SECRET);
+    insertPlaybackStmt.run(req.userId, hashedIp, songId, now, durationMs);
     res.json({ success: true });
   } catch (e) {
     console.error('Error logging playback:', e);
@@ -611,10 +563,11 @@ const topCache = new LRUCache({
   ttl: 1000 * 60 * 60, // 60 minutes
 });
 
-const formatTopItem = ({ song_id, file_size, ...rest }) => ({
+const formatTopItem = ({ song_id, file_size, source_id, external_id, filename, ...rest }) => ({
   ...rest,
   songId: song_id,
   size: file_size,
+  href: resolveAudioUrl({ path: rest.path, source_id, external_id, filename }, localCatalogUrl),
 });
 
 /**
@@ -676,15 +629,16 @@ router.get('/top', optionalAuth, (req, res) => {
  * Returns: { favorites: [ { songId, href, mtime, title, artist }, ... ] }
  */
 router.get('/user/favorites', requireAuth, (req, res) => {
-  const row = getFavoritesStmt.get(req.userId);
-  let favorites = [];
-  if (row && row.items) {
-    try {
-      favorites = JSON.parse(row.items);
-    } catch (e) {
-      console.error('Error parsing favorites JSON:', e);
-    }
-  }
+  const rows = getFavoritesStmt.all(req.userId);
+  const favorites = rows.map((row) => {
+    const item = JSON.parse(row.item_json);
+    return {
+      ...item,
+      path: row.path,
+      size: row.file_size,
+      href: resolveAudioUrl(row, localCatalogUrl),
+    };
+  });
   res.json({
     favorites,
   });
@@ -697,14 +651,10 @@ router.post(
   express.json({ limit: '10kb' }),
   validate(FavoriteSchema),
   (req, res) => {
-    const { href, path, mtime } = req.body;
+    const { path: rawSongPath, mtime } = req.body;
 
     try {
-      let songPath = path || href
-        .replace('https://gifx.co/music/', '')
-        .replace('http://localhost:8080/catalog/', '');
-      try { songPath = decodeURIComponent(songPath); } catch (e) {}
-
+      const songPath = rawSongPath.replace(/^\/+/, '');
       const song = getSongByPathStmt.get(songPath);
       if (!song) {
         return res.status(404).json({ error: 'Song not found' });
@@ -728,7 +678,7 @@ router.post(
           path: song.path,
           size: song.file_size,
           mtime,
-          href: `https://gifx.co/music/${song.path}`,
+          href: resolveAudioUrl(song, localCatalogUrl),
         },
       });
     } catch (e) {
@@ -744,14 +694,11 @@ router.post(
   express.json({ limit: '10kb' }),
   validate(FavoriteSchema),
   (req, res) => {
-    const { href, path } = req.body;
+    const { path: rawSongPath } = req.body;
 
     try {
       const now = Math.floor(Date.now() / 1000);
-      let songPath = path || href
-        .replace('https://gifx.co/music/', '')
-        .replace('http://localhost:8080/catalog/', '');
-      try { songPath = decodeURIComponent(songPath); } catch (e) {}
+      const songPath = rawSongPath.replace(/^\/+/, '');
       // The client may send a resolved catalog path that differs from the stored
       // one (duplicate files share a songId), so also remove by songId.
       const song = getSongByPathStmt.get(songPath);
@@ -831,7 +778,18 @@ const clientRoutes = [
   '/top',
   '/local'
 ];
-app.get(clientRoutes, cache1Hour, async (req, res) => {
+app.get(clientRoutes, noCache, async (req, res) => {
+  // Temporary legacy SHA-256 -> MD5 song_id redirect (safe to remove after ~1 year)
+  const play = req.query.play;
+  if (typeof play === 'string' && /^[A-Za-z0-9_-]{3,8}$/.test(play) && !getSongByIdStmt.get(`${play}*`)) {
+    const legacySong = getSongByOldIdStmt.get(`${play}*`);
+    if (legacySong) {
+      const redirectUrl = new URL(req.originalUrl, 'https://chiptune.app');
+      redirectUrl.searchParams.set('play', legacySong.song_id);
+      return res.redirect(301, `${redirectUrl.pathname}${redirectUrl.search}`);
+    }
+  }
+
   let html = indexHtmlProd;
 
   if (isDev) {
@@ -930,7 +888,7 @@ function getHtmlInjectionsForRequest(req) {
   if (play) {
     if (/^[A-Za-z0-9_-]{3,8}$/.test(play)) {
       // play param is a song ID
-      song = getSongByIdStmt.get(`${play}%`);
+      song = getSongByIdStmt.get(`${play}*`);
 
       // more HVSC hacks ···
       if (song && song.path.endsWith('.sid')) {
@@ -954,6 +912,7 @@ function getHtmlInjectionsForRequest(req) {
       const chipConfig = {
         songId: song.song_id,
         songPath: song.path,
+        songUrl: resolveAudioUrl(song, localCatalogUrl),
       };
       scriptTag = `<script>window.__chipConfig = ${JSON.stringify(chipConfig).replace(/</g, '\\u003c')};</script>`;
 

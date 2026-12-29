@@ -3,8 +3,7 @@ import debounce from 'lodash/debounce';
 import { getAuth, onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider } from 'firebase/auth';
 import { initializeApp as firebaseInitializeApp } from 'firebase/app';
 import firebaseConfig from '../config/firebaseConfig';
-import { API_BASE, CATALOG_PREFIX } from '../config';
-import { pathJoin } from '../util';
+import { API_BASE, DEFAULT_HEADPHONE_MIX, DEFAULT_HEADPHONE_MODE } from '../config';
 import { getWithAuth, postWithAuth } from '../util';
 import { logAddFavorite } from '../analytics';
 
@@ -33,6 +32,8 @@ const DEFAULT_SETTINGS = {
   reverbGain: 0.7,
   browseOrder: 'orderByTitle',
   silenceDuration: -1,
+  headphoneMode: DEFAULT_HEADPHONE_MODE,
+  headphoneMix: DEFAULT_HEADPHONE_MIX,
 };
 
 const UserProvider = ({ children }) => {
@@ -145,7 +146,7 @@ const UserProvider = ({ children }) => {
         path,
         songId,
         size,
-        href: item.href || pathJoin(CATALOG_PREFIX, encodeURIComponent(path)),
+        href: item.href,
         mtime: Math.floor(Date.now() / 1000),
       };
 
@@ -208,9 +209,9 @@ const UserProvider = ({ children }) => {
     saveSettings(user, newSettings);
   }, [user, saveSettings]);
 
-  // We need to derive a list of paths to use as the play context.
+  // Derive play context entries with both virtual path and resolved audio href.
   const favesContext = useMemo(() => {
-    return faves.map(fave => fave.path);
+    return faves.map(fave => ({ path: fave.path, href: fave.href }));
   }, [faves]);
 
   return (

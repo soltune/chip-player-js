@@ -11,7 +11,9 @@ import Dropzone from 'react-dropzone';
 // import ChipCoreWasm from '../chip-core.wasm';    // found in chip-core.js by Webpack
 import {
   API_BASE,
-  CATALOG_PREFIX,
+  DEFAULT_HEADPHONE_MIX,
+  DEFAULT_HEADPHONE_MODE,
+  LOADING_DELAY_MS,
   MAX_VOICES,
   REPLACE_STATE_ON_SEEK,
   SOUNDFONT_MOUNTPOINT,
@@ -23,7 +25,8 @@ import {
   pathJoin,
   postWithOptionalAuth,
   titlesFromMetadata,
-  unlockAudioContext
+  unlockAudioContext,
+  yieldToMain,
 } from '../util';
 import { logPlaySong } from '../analytics';
 import LocalFilesManager from '../LocalFilesManager';
@@ -66,6 +69,7 @@ import { UserContext } from './UserProvider';
 import { ToastContext } from './ToastProvider';
 import Announcements from './Announcements';
 import { getDomMetadataText } from '../metadata-inspector';
+import HeadphoneConvolver from '../effects/HeadphoneConvolver';
 
 const BASE_URL = process.env.PUBLIC_URL || document.location.origin;
 const NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -73,6 +77,9 @@ const NUMERIC_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivi
 const INITIAL_PLAYBACK_STATE = {
   paused: true,
   ejected: true,
+  songLoading: false,
+  loadingSongPath: null,
+  showLoading: false,
   metadata: {},
   numSubtunes: 0,
   subtune: 0,
@@ -84,6 +91,7 @@ const INITIAL_PLAYBACK_STATE = {
   voiceGroups: [],
   infoTexts: [],
   songPath: null,
+  songUrl: null,
   songId: null,
   md5: null,
   paramDefs: [],
@@ -98,18 +106,17 @@ class App extends React.Component {
     this.attachMediaKeyHandlers();
     this.contentAreaRef = React.createRef();
     this.listRef = React.createRef(); // react-virtualized List component ref
+    this.visualizerRef = React.createRef();
     this.playContexts = {};
     this.midiPlayer = null; // Need a reference to MIDIPlayer to handle SoundFont loading.
     window.ChipPlayer = this;
 
 
-    // Initialize audio graph
-    // ┌────────────┐      ┌────────────┐      ┌─────────────┐
-    // │ playerNode ├─────>│  gainNode  ├─────>│ destination │
-    // └────────────┘      └────────────┘      └─────────────┘
+    // Initialize audio graph (see the fork's routing below)
 
-    // Smaller buffer for mobile devices. 'interactive' yields 128 samples on iOS/Android.
-    const latencyHint = isMobile.any ? 'interactive' : 'playback';
+    // Use 'playback' latency hint and a larger buffer on mobile to halve main-thread
+    // ScriptProcessorNode callback frequency while preserving smooth audio playback.
+    const latencyHint = 'playback';
     let audioCtx = this.audioCtx = window.audioCtx = new (window.AudioContext || window.webkitAudioContext)({
       latencyHint,
     });
@@ -127,16 +134,19 @@ class App extends React.Component {
       });
     }
 
-    const bufferSize = Math.max( // Make sure script node bufferSize is at least baseLatency
-      Math.pow(2, Math.ceil(Math.log2((audioCtx.baseLatency || 0.001) * audioCtx.sampleRate))), 2048);
+    const minBufferSize = isMobile.any ? 4096 : 2048;
+    const bufferSize = this.bufferSize = Math.max( // Make sure script node bufferSize is at least baseLatency
+      Math.pow(2, Math.ceil(Math.log2((audioCtx.baseLatency || 0.001) * audioCtx.sampleRate))), minBufferSize);
     // Fork: gainNode feeds a compressor (anti-clipping for volume boost) and a
     // parallel convolution reverb wet path, instead of connecting to destination directly.
-    //   playerNode ─> muteGain ─> gainNode ─┬─> compressor ─> destination
-    //                                       └─> reverb (wet) ─> compressor
+    //   playerNode ─> muteGain ─> headphoneConvolver ─> gainNode ─┬─> compressor ─> destination
+    //                                                             └─> reverb (wet) ─> compressor
     const compressor = this.audioCompressor = audioCtx.createDynamicsCompressor();
     compressor.connect(audioCtx.destination);
     const gainNode = this.gainNode = audioCtx.createGain();
     gainNode.connect(compressor);
+    const headphoneConvolver = this.headphoneConvolver = new HeadphoneConvolver(audioCtx, BASE_URL);
+    headphoneConvolver.output.connect(gainNode);
     this.reverb = new ImpulseResponseReverb(audioCtx, gainNode, compressor);
     // Volume boost / reverb / list order are persisted in user settings
     // (UserProvider: localStorage, synced with the server when logged in).
@@ -156,7 +166,7 @@ class App extends React.Component {
     // on resume). Separate from gainNode, which belongs to the volume slider.
     const muteGain = this.muteGain = audioCtx.createGain();
     playerNode.connect(muteGain);
-    muteGain.connect(gainNode);
+    muteGain.connect(headphoneConvolver.input);
     // Fork: vizNode mixes playerNode output with StreamPlayer's MediaElementSource
     // (which bypasses playerNode), so the Visualizer's analyser sees both. Tapped
     // pre-gain (but post-muteGain, so stale buffers don't flash on the
@@ -168,10 +178,16 @@ class App extends React.Component {
     console.log('Sample rate: %d hz. Base latency: %d. Buffer size: %d.',
       audioCtx.sampleRate, audioCtx.baseLatency * audioCtx.sampleRate, bufferSize);
 
+    this.chipCorePromise = null;
+    this.initChipCoreRaf = null;
+    this.initChipCoreTimer = null;
+    this.headphoneLoadSeq = 0;
+
     this.state = {
       ...INITIAL_PLAYBACK_STATE,
       loading: true,
       loadingLocalFiles: true,
+      headphoneLoading: false,
       showInfo: false,
       metadataText: null,
       volume: 100,
@@ -181,8 +197,56 @@ class App extends React.Component {
       localFiles: [],
       theaterMode: false,
     };
+  }
 
-    this.initChipCore(audioCtx, playerNode, bufferSize);
+  componentDidMount() {
+    const initialMode = this.props.userContext?.settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+    const initialMix = this.props.userContext?.settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
+    this.applyHeadphoneSettings(initialMode, initialMix);
+
+    // Schedule chip-core init right after first paint so the UI shell paints first.
+    this.initChipCoreRaf = requestAnimationFrame(() => {
+      this.initChipCoreRaf = null;
+      this.initChipCoreTimer = setTimeout(() => {
+        this.initChipCoreTimer = null;
+        this.ensureChipCore();
+      }, 0);
+    });
+  }
+
+  applyHeadphoneSettings(mode, mix) {
+    if (!this.headphoneConvolver) return;
+    this.headphoneConvolver.setMix(mix);
+
+    const loadSeq = ++this.headphoneLoadSeq;
+    const showLoading = !this.headphoneConvolver.isCached(mode);
+    if (showLoading) {
+      this.setState({ headphoneLoading: true });
+    }
+
+    this.headphoneConvolver.setModel(mode)
+      .then(() => {
+        if (loadSeq === this.headphoneLoadSeq && this.state.headphoneLoading) {
+          this.setState({ headphoneLoading: false });
+        }
+      })
+      .catch((e) => {
+        console.error('Error loading headphone BRIR model:', e);
+        if (loadSeq === this.headphoneLoadSeq) {
+          this.setState({ headphoneLoading: false });
+          this.props.toastContext.enqueueToast(
+            `Could not load headphone mode: ${e.message}`,
+            ToastLevels.ERROR
+          );
+        }
+      });
+  }
+
+  ensureChipCore() {
+    if (!this.chipCorePromise) {
+      this.chipCorePromise = this.initChipCore(this.audioCtx, this.playerNode, this.bufferSize);
+    }
+    return this.chipCorePromise;
   }
 
   // Fork: global params (GlobalParams.js) persisted in user settings. Fall back
@@ -240,30 +304,38 @@ class App extends React.Component {
       return;
     }
 
+    await yieldToMain();
+
     // Get debug from location.search
     const searchParams = new URLSearchParams(window.location.search);
     const debug = searchParams.get('debug');
     // Create all the players. Players will set up IDBFS mount points.
+    // Yield after MIDIPlayer (_tp_init initializes FluidSynth + 4 OPL3 chips) so early taps can run.
+    const midiPlayer = new MIDIPlayer(this.chipCore, audioCtx.sampleRate, bufferSize, debug);
+    await yieldToMain();
+
     const players = [
-      MIDIPlayer,
-      GMEPlayer,
-      XMPPlayer,
-      V2MPlayer,
-      N64Player,
-      // GSFPlayer, // Fork: see import above
-      MDXPlayer,
-      // Fork players. S98Player precedes VGMPlayer: .s98 is served by webS98, not libvgm.
-      S98Player,
-      PMDPlayer,
-      FMPPlayer,
-      PSFPlayer,
-      NDSPlayer,
-      GBAPlayer,
-      KSSPlayer, // .mgs via libkss (.kss stays on GMEPlayer)
-      VGMPlayer,
-      SIDPlayer,
-      StreamPlayer,
-    ].map(P => new P(this.chipCore, audioCtx.sampleRate, bufferSize, debug));
+      midiPlayer,
+      ...[
+        GMEPlayer,
+        XMPPlayer,
+        V2MPlayer,
+        N64Player,
+        // GSFPlayer, // Fork: see import above
+        MDXPlayer,
+        // Fork players. S98Player precedes VGMPlayer: .s98 is served by webS98, not libvgm.
+        S98Player,
+        PMDPlayer,
+        FMPPlayer,
+        PSFPlayer,
+        NDSPlayer,
+        GBAPlayer,
+        KSSPlayer, // .mgs via libkss (.kss stays on GMEPlayer)
+        VGMPlayer,
+        SIDPlayer,
+        StreamPlayer,
+      ].map(P => new P(this.chipCore, audioCtx.sampleRate, bufferSize, debug)),
+    ];
     const initialSilence = this.props.userContext?.settings?.silenceDuration ?? -1;
     players.forEach(p => {
       p.audioNode = this.playerNode;
@@ -271,14 +343,14 @@ class App extends React.Component {
       p.muteGainNode = this.muteGain;
       // Fork: StreamPlayer connects its MediaElementSource here so streams pass
       // through the master gain / effects chain.
-      p.destinationNode = this.gainNode;
+      p.destinationNode = this.headphoneConvolver.input;
       // Fork: StreamPlayer also feeds the visualizer mix here, since its audio
       // bypasses playerNode.
       p.vizNode = this.vizNode;
       p.setSilenceDuration(initialSilence);
     });
     this.players = players;
-    this.midiPlayer = players[0];
+    this.midiPlayer = midiPlayer;
 
     // Set up the central audio processing callback. This is where the magic happens.
     playerNode.onaudioprocess = (e) => {
@@ -307,19 +379,26 @@ class App extends React.Component {
     // Create localFilesManager before performing the syncfs.
     this.localFilesManager = new LocalFilesManager(this.chipCore.FS, 'local');
 
-    // Populate all mounted IDBFS file systems from IndexedDB.
-    this.chipCore.FS.syncfs(true, (err) => {
-      if (err) {
-        console.log('Error populating FS from indexeddb.', err);
-      }
-      players.forEach(player => player.handleFileSystemReady());
-      this.updateLocalFiles();
-      this.setState({ loadingLocalFiles: false });
-    });
-
     this.sequencer = new Sequencer(players, this.localFilesManager, () => this.props.userContext.settings);
+    this.sequencer.setRepeat(this.state.repeat);
+    this.sequencer.setShuffle(this.state.shuffle);
     this.sequencer.on('sequencerStateUpdate', this.handleSequencerStateUpdate);
     this.sequencer.on('playerError', (message) => this.props.toastContext.enqueueToast(message, ToastLevels.ERROR));
+
+    await yieldToMain();
+
+    // Populate all mounted IDBFS file systems from IndexedDB.
+    const fsReady = new Promise(resolve => {
+      this.chipCore.FS.syncfs(true, (err) => {
+        if (err) {
+          console.log('Error populating FS from indexeddb.', err);
+        }
+        players.forEach(player => player.handleFileSystemReady());
+        this.updateLocalFiles();
+        this.setState({ loadingLocalFiles: false });
+        resolve();
+      });
+    });
 
     // TODO: Move to separate processUrlParams method.
     const urlParams = new URLSearchParams(window.location.search);
@@ -328,6 +407,7 @@ class App extends React.Component {
       // Treat play params as "transient command" and strip them after starting playback.
       // See comment in Browse.js for more about why a sticky play param is not a good idea.
       const playPath = window.__chipConfig?.songPath;
+      const playUrl = window.__chipConfig?.songUrl;
       const subtuneParam = urlParams.get('subtune');
       const subtune = subtuneParam ? parseInt(subtuneParam, 10) : 0;
       const tParam = urlParams.get('t');
@@ -339,11 +419,17 @@ class App extends React.Component {
       const search = qs ? `?${qs}` : '';
       // Navigate to song's containing folder. History comes from withRouter().
       const dirname = pathe.dirname(playPath);
-      this.fetchDirectory(dirname).then(() => {
-        this.props.history.replace(`${pathJoin('/browse', dirname)}${search}`);
-        const index = this.playContexts[dirname].indexOf(playPath);
+      Promise.all([this.fetchDirectory(dirname), fsReady]).then(() => {
+        const browseHref = dirname.replaceAll('%', '%25').replaceAll('#', '%23');
+        this.props.history.replace(`${pathJoin('/browse', browseHref)}${search}`);
+        const dirContext = this.playContexts[dirname] || [];
+        const index = dirContext.findIndex(song => song.path === playPath);
 
-        this.playContext(this.playContexts[dirname], index, subtune);
+        if (index !== -1) {
+          this.playContext(dirContext, index, subtune);
+        } else if (playUrl) {
+          this.playContext([{ path: playPath, href: playUrl }], 0, subtune);
+        }
 
         if (time) {
           setTimeout(() => {
@@ -358,6 +444,14 @@ class App extends React.Component {
     this.setState({ loading: false });
   }
 
+  componentWillUnmount() {
+    cancelAnimationFrame(this.initChipCoreRaf);
+    clearTimeout(this.initChipCoreTimer);
+    clearTimeout(this.loadingTimer);
+    clearTimeout(this.playbackTimer);
+    this.headphoneConvolver?.dispose();
+  }
+
   componentDidUpdate(prevProps) {
     this.applyGlobalSettings(prevProps); // Fork
 
@@ -365,6 +459,16 @@ class App extends React.Component {
     const currSilence = this.props.userContext?.settings?.silenceDuration;
     if (prevSilence !== currSilence && this.players) {
       this.players.forEach(p => p.setSilenceDuration(currSilence ?? -1));
+    }
+
+    const prevHeadphoneMode = prevProps.userContext?.settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+    const currHeadphoneMode = this.props.userContext?.settings?.headphoneMode ?? DEFAULT_HEADPHONE_MODE;
+    const prevHeadphoneMix = prevProps.userContext?.settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
+    const currHeadphoneMix = this.props.userContext?.settings?.headphoneMix ?? DEFAULT_HEADPHONE_MIX;
+    if (prevHeadphoneMode !== currHeadphoneMode) {
+      this.applyHeadphoneSettings(currHeadphoneMode, currHeadphoneMix);
+    } else if (prevHeadphoneMix !== currHeadphoneMix) {
+      this.headphoneConvolver?.setMix(currHeadphoneMix);
     }
 
     if (prevProps.location?.pathname !== this.props.location?.pathname && this.state.theaterMode) {
@@ -388,8 +492,8 @@ class App extends React.Component {
 
       navigator.mediaSession.setActionHandler('play', () => this.togglePause());
       navigator.mediaSession.setActionHandler('pause', () => this.togglePause());
-      navigator.mediaSession.setActionHandler('previoustrack', () => this.sequencer.prevSong());
-      navigator.mediaSession.setActionHandler('nexttrack', () => this.sequencer.nextSong());
+      navigator.mediaSession.setActionHandler('previoustrack', () => this.sequencer?.prevSong());
+      navigator.mediaSession.setActionHandler('nexttrack', () => this.sequencer?.nextSong());
       navigator.mediaSession.setActionHandler('seekbackward', () => this.seekRelative(-5000));
       navigator.mediaSession.setActionHandler('seekforward', () => this.seekRelative(5000));
     }
@@ -461,7 +565,7 @@ class App extends React.Component {
   }
 
   updateMediaSessionPositionState() {
-    if (!('mediaSession' in navigator) || !this.sequencer.getPlayer()) return;
+    if (!('mediaSession' in navigator) || !this.sequencer?.getPlayer()) return;
 
     const duration = this.state.durationMs || 0;
     const position = this.sequencer.getPlayer().getPositionMs();
@@ -473,7 +577,11 @@ class App extends React.Component {
     navigator.mediaSession.setPositionState(positionState);
   }
 
-  playContext(context, index = 0, subtune = 0) {
+  async playContext(context, index = 0, subtune = 0) {
+    if (!this.sequencer) {
+      await this.ensureChipCore();
+      if (!this.sequencer) return;
+    }
     this.sequencer.playContext(context, index, subtune);
   }
 
@@ -483,6 +591,8 @@ class App extends React.Component {
     console.debug('App.handleSequencerStateUpdate(ejected=%s)', ejected);
 
     if (ejected) {
+      clearTimeout(this.loadingTimer);
+      this.loadingTimer = null;
       clearTimeout(this.playbackTimer);
       this.setState(INITIAL_PLAYBACK_STATE);
       // TODO: Disabled to support scroll restoration.
@@ -497,6 +607,24 @@ class App extends React.Component {
         }
       }
     } else {
+      const nextState = { ...sequencerState };
+
+      if (sequencerState.songLoading === true) {
+        clearTimeout(this.playbackTimer);
+        if (!this.state.showLoading && !this.loadingTimer) {
+          this.loadingTimer = setTimeout(() => {
+            this.loadingTimer = null;
+            if (this.state.songLoading) {
+              this.setState({ showLoading: true });
+            }
+          }, LOADING_DELAY_MS);
+        }
+      } else if (sequencerState.songLoading === false) {
+        clearTimeout(this.loadingTimer);
+        this.loadingTimer = null;
+        nextState.showLoading = false;
+      }
+
       if (sequencerState.songId && sequencerState.songId !== this.state.songId) {
         const { songId } = sequencerState;
         clearTimeout(this.playbackTimer);
@@ -547,7 +675,6 @@ class App extends React.Component {
         }
       }
 
-      const nextState = { ...sequencerState };
       if ('infoTexts' in nextState) {
         nextState.showInfo = this.state.showInfo && nextState.infoTexts.length > 0;
       }
@@ -556,7 +683,7 @@ class App extends React.Component {
   }
 
   togglePause() {
-    if (this.state.ejected || !this.sequencer.getPlayer()) return;
+    if (this.state.ejected || this.state.songLoading || !this.sequencer?.getPlayer()) return;
 
     const paused = this.sequencer.getPlayer().togglePause();
     if ('mediaSession' in navigator) {
@@ -581,8 +708,12 @@ class App extends React.Component {
     }
   }
 
+  handleTimeSliderDrag(scrubPositionMs) {
+    this.visualizerRef.current?.setScrubPositionMs(scrubPositionMs);
+  }
+
   handleTimeSliderChange(event) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const pos = event.target ? event.target.value : event;
     const seekMs = Math.floor(pos * this.state.durationMs);
@@ -600,7 +731,7 @@ class App extends React.Component {
   }
 
   seekRelative(ms) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const durationMs = this.state.durationMs;
     const seekMs = clamp(this.sequencer.getPlayer().getPositionMs() + ms, 0, durationMs);
@@ -624,14 +755,14 @@ class App extends React.Component {
   }
 
   handleSetVoiceMask(voiceMask) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     this.sequencer.getPlayer().setVoiceMask(voiceMask);
     this.setState({ voiceMask: [...voiceMask] });
   }
 
   handleTempoChange(event) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const value = parseFloat((event.target ? event.target.value : event)) || 1.0;
     this.sequencer.getPlayer().setTempo(value);
@@ -648,7 +779,7 @@ class App extends React.Component {
   }
 
   handleParamChange(id, value) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
     const player = this.sequencer.getPlayer();
     player.setParameter(id, value);
     this.setState(prevState => ({
@@ -659,6 +790,9 @@ class App extends React.Component {
     const persistedKey = `${player.playerKey}.${id}`;
     if (settings[persistedKey] != null) {
       updateSettings({ [persistedKey]: value });
+    }
+    if (id === 'clearusersoundfonts' && settings['midi.soundfont']?.startsWith('user/')) {
+      this.handlePinParam('midi.soundfont');
     }
   }
 
@@ -676,7 +810,7 @@ class App extends React.Component {
   }
 
   setSpeedRelative(delta) {
-    if (!this.sequencer.getPlayer()) return;
+    if (!this.sequencer?.getPlayer()) return;
 
     const tempo = clamp(this.state.tempo + delta, 0.1, 2);
     this.sequencer.getPlayer().setTempo(tempo);
@@ -688,34 +822,34 @@ class App extends React.Component {
 
   handleShufflePlay(path, customContext) {
     if (path === 'favorites') {
-      this.sequencer.playContext(shuffle(this.props.userContext.favesContext));
+      this.playContext(shuffle(this.props.userContext.favesContext));
     } else if (path === 'local') {
-      this.sequencer.playContext(shuffle(this.playContexts['local']));
+      this.playContext(shuffle(this.playContexts['local']));
     } else if (path === 'top') {
-      this.sequencer.playContext(shuffle(customContext || this.playContexts['top'] || []));
+      this.playContext(shuffle(customContext || this.playContexts['top'] || []));
     } else {
       // This is more like a synthetic recursive shuffle.
-      // Response of this API is an array of *paths*.
+      // Response of this API is an array of { path, href } objects.
       fetch(`${API_BASE}/shuffle?path=${encodeURIComponent(path)}&limit=100`)
         .then(response => response.json())
-        .then(json => json.items) // paths, e.g. "MIDI/Crystal Waters/100% Pure Love.mid"
-        .then(items => this.sequencer.playContext(items));
+        .then(json => json.items)
+        .then(items => this.playContext(items));
     }
   }
 
   handleCycleShuffle() {
     const shuffle = (this.state.shuffle + 1) % NUM_SHUFFLE_MODES;
     this.setState({ shuffle });
-    this.sequencer.setShuffle(shuffle);
+    this.sequencer?.setShuffle(shuffle);
   }
 
-  handleSongClick(url, context, index) {
+  handleSongClick(song, context, index) {
     return (e) => {
       e.preventDefault();
       if (context) {
         this.playContext(context, index);
-      } else {
-        this.sequencer.playContext([url]);
+      } else if (song) {
+        this.playContext([song]);
       }
     }
   }
@@ -754,7 +888,7 @@ class App extends React.Component {
     // TODO: Handle dropped file repeat
     const repeat = (this.state.repeat + 1) % NUM_REPEAT_MODES;
     this.setState({ repeat });
-    this.sequencer.setRepeat(repeat);
+    this.sequencer?.setRepeat(repeat);
   }
 
   toggleInfo() {
@@ -766,11 +900,7 @@ class App extends React.Component {
   directoryListingToContext(items) {
     return items
       .filter(item => item.type === 'file')
-      .map(item => item.path); // paths, e.g. "MIDI/Crystal Waters/100% Pure Love.mid"
-  }
-
-  pathToHref(path) {
-    return pathJoin(CATALOG_PREFIX, path.replace('%', '%25').replace('#', '%23'));
+      .map(item => ({ path: item.path, href: item.href }));
   }
 
   // Fork: client-side listing sort. mtime is still numeric (unix seconds) at sort time.
@@ -803,17 +933,16 @@ class App extends React.Component {
         // client-side sort so it stays aligned with playContexts[path].
         let fileIdx = 0;
         items.forEach(item => {
-          // Convert timestamp 1704067200 to ISO date 2024-01-01
-          item.mtime = new Date(item.mtime * 1000).toISOString().split('T')[0];
+          // Convert timestamp 1704067200 to ISO date 2024-01-01; leave blank when null
+          item.mtime = item.mtime ? new Date(item.mtime * 1000).toISOString().split('T')[0] : '';
           item.name = item.path.split('/').pop();
-          // XXX: Escape immediately: the escaped URL is considered canonical.
-          //      The URL must be decoded for display from here on out.
-          // TODO: Replace `href` entirely with `url` field
-          const href = item.path.replace('%', '%25').replace('#', '%23');
           if (item.type === 'file') {
+            // Fork: idx follows the client-side sort (href comes from the server).
             item.idx = fileIdx++;
-            item.href = pathJoin(CATALOG_PREFIX, href);
           } else { // item.type === 'directory'
+            // XXX: Escape immediately: the escaped URL is considered canonical.
+            //      The URL must be decoded for display from here on out.
+            const href = item.path.replaceAll('%', '%25').replaceAll('#', '%23');
             item.href = pathJoin('/browse', href);
           }
         });
@@ -854,11 +983,13 @@ class App extends React.Component {
     const localFiles = this.localFilesManager.readAll();
     // Convert timestamp 1704067200 to ISO date 2024-01-01
     localFiles.forEach(item => item.mtime = new Date(item.mtime * 1000).toISOString().split('T')[0]);
-    this.playContexts['local'] = localFiles.map(item => item.path);
+    this.playContexts['local'] = localFiles.map(item => ({ path: item.path }));
     this.setState({ localFiles });
   }
 
-  handleFiles = (files) => {
+  handleFiles = async (files) => {
+    await this.ensureChipCore();
+    if (!this.chipCore) return;
     const promises = files.map(async file => {
       const data = await file.arrayBuffer();
       const ext = pathe.extname(file.name).toLowerCase().substring(1);
@@ -873,9 +1004,13 @@ class App extends React.Component {
         await ensureEmscFileWithData(this.chipCore, `${SOUNDFONT_MOUNTPOINT}/${sf2Path}`, new Uint8Array(data), /*forceWrite=*/true);
         this.midiPlayer.updateSoundfontParamDefs();
         this.midiPlayer.setParameter('soundfont', sf2Path, /*isTransient=*/false);
-        // TODO: emit "paramDefsChanged" from player.
-        // See https://reactjs.org/docs/integrating-with-other-libraries.html#integrating-with-model-layers
-        this.forceUpdate();
+        this.props.userContext.updateSettings({ 'midi.soundfont': sf2Path });
+        if (this.sequencer?.getPlayer() === this.midiPlayer) {
+          this.setState({
+            paramDefs: this.midiPlayer.getParamDefs(),
+            paramValues: this.midiPlayer.getParamValues(),
+          });
+        }
         return 0;
       } else if (FORMATS.includes(ext)) {
         // Handle dropped song file
@@ -916,7 +1051,7 @@ class App extends React.Component {
       const deleted = this.localFilesManager.delete(filePath);
 
       if (deleted && currContextIsLocalFiles) {
-        const index = this.playContexts['local'].indexOf(filePath);
+        const index = this.playContexts['local'].findIndex(song => song.path === filePath);
         if (index === this.sequencer.currIdx) currIndexWasDeleted = true;
         if (index <= this.sequencer.currIdx) {
           this.sequencer.currIdx--;
@@ -1006,7 +1141,8 @@ class App extends React.Component {
                       handleShufflePlay={this.handleShufflePlay}
                       onSongClick={this.handleSongClick}
                       currContext={currContext}
-                      currIdx={currIdx}/>
+                      currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}/>
                   )}/>
                   <Route path="/favorites" render={() => (
                     <Favorites
@@ -1015,6 +1151,7 @@ class App extends React.Component {
                       onSongClick={this.handleSongClick}
                       currContext={currContext}
                       currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                       listRef={this.listRef}/>
                   )}/>
                   <Route path="/browse/:browsePath*" render={({ history, match, location }) => {
@@ -1024,6 +1161,7 @@ class App extends React.Component {
                       this.contentAreaRef.current &&
                       <Browse currContext={currContext}
                               currIdx={currIdx}
+                              loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                               history={history}
                               locationKey={location.key}
                               browsePath={browsePath}
@@ -1047,6 +1185,7 @@ class App extends React.Component {
                       playContext={this.playContexts['local']}
                       currContext={currContext}
                       currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                       listing={this.state.localFiles}/>
                   )}/>
                   {/* Catch-all route */}
@@ -1056,6 +1195,7 @@ class App extends React.Component {
                       location={location}
                       currContext={currContext}
                       currIdx={currIdx}
+                      loadingSongPath={this.state.showLoading ? this.state.loadingSongPath : null}
                       onSongClick={this.handleSongClick}
                       scrollContainerRef={this.contentAreaRef}
                       listRef={this.listRef}
@@ -1089,13 +1229,15 @@ class App extends React.Component {
                     handleReverbClick={this.handleReverbClick}
                     handleReverbGainChange={this.handleReverbGainChange}
                     handleOrderClick={this.handleOrderClick}
+                    headphoneLoading={this.state.headphoneLoading}
                   />
                 </div>
                 }
               </div>
             </div>
             {!isMobile.phone && !this.state.loading && !!this.chipCore &&
-              <Visualizer audioCtx={this.audioCtx}
+              <Visualizer ref={this.visualizerRef}
+                          audioCtx={this.audioCtx}
                           sourceNode={this.vizNode}
                           chipCore={this.chipCore}
                           paused={this.state.paused}
@@ -1116,12 +1258,16 @@ class App extends React.Component {
             currentSongNumSubtunes={this.state.numSubtunes}
             currentSongSubtune={this.state.subtune}
             ejected={this.state.ejected}
+            songLoading={this.state.songLoading}
+            showLoading={this.state.showLoading}
+            loadingSongPath={this.state.loadingSongPath}
             getCurrentSongLink={this.getCurrentSongLink}
             handleCopyLink={this.handleCopyLink}
             handleCycleRepeat={this.handleCycleRepeat}
             handleCycleShuffle={this.handleCycleShuffle}
             handleTempoChange={this.handleTempoChange}
             handleTimeSliderChange={this.handleTimeSliderChange}
+            handleTimeSliderDrag={this.handleTimeSliderDrag}
             handleVolumeChange={this.handleVolumeChange}
             imageUrl={imageUrl}
             infoTexts={this.state.infoTexts}
@@ -1132,6 +1278,7 @@ class App extends React.Component {
             sequencer={this.sequencer}
             songId={this.state.songId}
             songPath={this.state.songPath}
+            songUrl={this.state.songUrl}
             subtitle={subtitle}
             tempo={this.state.tempo}
             title={title}

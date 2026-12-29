@@ -1,6 +1,6 @@
 import autoBind from 'auto-bind';
 import Player from "./Player.js";
-import {CATALOG_PREFIX} from "../config";
+import { fetchCompanionFile, resolveCompanionUrl } from '../util';
 const encoding = require('encoding-japanese');
 
 const fileExtensions = [
@@ -709,8 +709,7 @@ export default class NDSPlayer extends Player {
     }
     this.pendingFileRequests.add(fullFilename);
 
-    const remotePath = this.lib.getAbsolutePath([CATALOG_PREFIX, fullFilename]);
-    fetch(remotePath, {method: 'GET',})
+    fetchCompanionFile(resolveCompanionUrl(this.songUrl, this.lastLoadedFilepath, fullFilename))
       .then(response => {
         if (!response.ok) { // 404, 500.. missing pcm can be ignored for playing
           throw Error(response.statusText);

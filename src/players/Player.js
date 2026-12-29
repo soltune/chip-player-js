@@ -1,6 +1,6 @@
 import EventEmitter from 'events';
 import axios from 'redaxios';
-import { getMetadataUrlForFilepath, getUrlFromFilepath } from '../util';
+import { getMetadataUrlForFilepath } from '../util';
 //
 // Player can be viewed as a state machine with
 // 3 states (playing, paused, stopped) and 5 transitions
@@ -34,6 +34,7 @@ export default class Player extends EventEmitter {
     this.paused = true;
     this.stopped = true;
     this.pendingLoad = null;
+    this.songUrl = null;
     this.catalogMeta = {};
     this.catalogMetaPromise = null;
     this.fileExtensions = [];
@@ -97,6 +98,7 @@ export default class Player extends EventEmitter {
   beginLoad() {
     if (this.pendingLoad) this.pendingLoad.abort();
     this.pendingLoad = new AbortController();
+    this.songUrl = null;
     this.catalogMeta = {};
     this.catalogMetaPromise = null;
     this.resetFade();
@@ -110,7 +112,9 @@ export default class Player extends EventEmitter {
   restartLoad(filepath) {
     this.stopped = true;
     this.paused = true;
+    const { songUrl } = this; // beginLoad() clears it; further libraries need it
     const loadSignal = this.beginLoad();
+    this.songUrl = songUrl;
     this.fetchCatalogMetadata(filepath, loadSignal);
     return loadSignal;
   }
@@ -128,9 +132,9 @@ export default class Player extends EventEmitter {
       })
       .then(response => {
         if (loadSignal?.aborted) return {};
-        const { imageUrl: imagePath, infoTexts = [], md5 = null, songId = null, soundfont = null } = response.data || {};
+        const { imageUrl = null, infoTexts = [], md5 = null, songId = null, soundfont = null } = response.data || {};
         this.catalogMeta = {
-          imageUrl: imagePath ? getUrlFromFilepath(imagePath) : null,
+          imageUrl,
           infoTexts,
           md5,
           songId,
@@ -165,6 +169,7 @@ export default class Player extends EventEmitter {
       this.pendingLoad.abort();
       this.pendingLoad = null;
     }
+    this.songUrl = null;
     this.catalogMeta = {};
     this.catalogMetaPromise = null;
     this.stopped = true;
@@ -343,15 +348,26 @@ export default class Player extends EventEmitter {
     return this.getParamDefault(paramId);
   }
 
-  resolveParamValues(persistedSettings) {
+  resolveParamValues(persistedSettings, transientValues = {}) {
     for (const paramDef of this.paramDefs) {
       const paramId = paramDef.id;
-      const resolvedValue = this.resolveParamValue(paramId, undefined, persistedSettings);
+      const transientValue = transientValues[paramId];
+      const isTransient = transientValue !== undefined && transientValue !== null;
+      const resolvedValue = this.resolveParamValue(paramId, transientValue, persistedSettings);
+      if (resolvedValue === undefined) continue;
       // Reloading the soundfont is expensive.
-      if (paramId === 'soundfont' && this.getParameter(paramId) === resolvedValue) continue;
-      if (resolvedValue !== undefined) {
-        this.setParameter(paramId, resolvedValue);
+      if (paramId === 'soundfont' && this.getParameter(paramId) === resolvedValue) {
+        if (this.transientParams) {
+          if (isTransient) {
+            this.transientParams[paramId] = resolvedValue;
+          } else {
+            delete this.transientParams[paramId];
+            this.params[paramId] = resolvedValue;
+          }
+        }
+        continue;
       }
+      this.setParameter(paramId, resolvedValue, isTransient);
     }
   }
 
@@ -492,6 +508,10 @@ export default class Player extends EventEmitter {
     const end = performance.now();
 
     if (this.stopped || this.paused) return;
+    if (this.silenceSamplesRemaining > 0) {
+      for (let ch = 0; ch < output.length; ch++) output[ch].fill(0);
+      return;
+    }
 
     // Apply anti-pop smoothing and attenuation during seek
     if (this.seekTargetMs) {
@@ -571,7 +591,7 @@ export default class Player extends EventEmitter {
 
   async muteAudioDuringCall(audioNode, fn) {
     // Workaround to eliminate stuttering.
-    if (audioNode.context.state === 'running') {
+    if (audioNode?.context?.state === 'running') {
       console.debug('Suspending audio context during expensive operation...');
       const muteGain = this.muteGainNode;
       if (muteGain) {

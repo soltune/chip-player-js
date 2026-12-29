@@ -2,12 +2,14 @@
 import React, { Fragment, PureComponent } from 'react';
 import axios from 'redaxios';
 import autoBindReact from 'auto-bind/react';
+import isMobile from 'ismobilejs';
 import debounce from 'lodash/debounce';
 
 import { API_BASE } from '../config';
-import { getUrlFromFilepath, pathJoin } from '../util';
+import { pathJoin } from '../util';
 import DirectoryLink from './DirectoryLink';
 import FavoriteButton from './FavoriteButton';
+import Spinner from './Spinner';
 import VirtualizedList from './VirtualizedList';
 import { debouncedLogSearch, resetSearchHistory } from '../analytics';
 
@@ -20,6 +22,8 @@ export default class Search extends PureComponent {
     autoBindReact(this);
 
     this.debouncedDoSearch = debounce(this.doSearch, 150);
+    this.debouncedSyncUrl = debounce(this.syncQueryToUrl, 150);
+    this.focusRaf = null;
 
     this.textInput = React.createRef();
 
@@ -44,9 +48,18 @@ export default class Search extends PureComponent {
       this.setState({ query: q });
       this.doSearch(q);
     }
+    if (!isMobile.any) {
+      this.focusRaf = requestAnimationFrame(() => {
+        this.focusRaf = null;
+        this.textInput.current?.focus({ preventScroll: true });
+      });
+    }
   }
 
   componentWillUnmount() {
+    cancelAnimationFrame(this.focusRaf);
+    this.debouncedDoSearch.cancel();
+    this.debouncedSyncUrl.cancel();
     debouncedLogSearch.cancel();
   }
 
@@ -74,30 +87,40 @@ export default class Search extends PureComponent {
     this.onSearchInputChange(e.target.value);
   }
 
-  onSearchInputChange(val, immediate = false) {
-    this.setState({ query: val });
-    // updateQueryString({ q: val ? val.trim() : undefined });
-
+  syncQueryToUrl(val) {
     const params = new URLSearchParams(this.props.location?.search || '');
     if (val) {
       params.set('q', val);
     } else {
       params.delete('q');
     }
-    const stateUrl = '?' + params.toString().replace(/%20/g, '+');
+    const qs = params.toString().replace(/%20/g, '+');
+    const stateUrl = qs ? `?${qs}` : '';
+    if (stateUrl === (this.props.location?.search || '')) return;
     // Update address bar URL via react-router history
     this.props.history.replace({
       pathname: (this.props.location?.pathname) || '/',
-      search: stateUrl
+      search: stateUrl,
     });
+  }
+
+  onSearchInputChange(val, immediate = false) {
+    this.setState({ query: val });
 
     if (val.length) {
       if (immediate) {
+        this.debouncedDoSearch.cancel();
+        this.debouncedSyncUrl.cancel();
+        this.syncQueryToUrl(val);
         this.doSearch(val);
       } else {
+        this.debouncedSyncUrl(val);
         this.debouncedDoSearch(val);
       }
     } else {
+      this.debouncedDoSearch.cancel();
+      this.debouncedSyncUrl.cancel();
+      this.syncQueryToUrl('');
       this.showEmptyState();
     }
   }
@@ -130,12 +153,12 @@ export default class Search extends PureComponent {
                 idx: i,
                 path: path,
                 name: path.substring(path.lastIndexOf('/') + 1),
-                href: getUrlFromFilepath(path),
+                href: item.href,
                 type: 'file',
                 songId: item.song_id,
               };
             });
-          const resultsContext = resultFiles.map(item => item.path);
+          const resultsContext = resultFiles.map(item => ({ path: item.path, href: item.href }));
           // Build the results list with interleaved directory headings.
           const resultsWithHeadings = [];
           let currHeading = null;
@@ -167,14 +190,10 @@ export default class Search extends PureComponent {
   }
 
   handleClear() {
+    this.debouncedDoSearch.cancel();
+    this.debouncedSyncUrl.cancel();
     resetSearchHistory();
-    const urlParams = new URLSearchParams(this.props.location?.search || '');
-    urlParams.delete('q');
-    const search = urlParams.toString();
-    this.props.history.replace({
-      pathname: (this.props.location?.pathname) || '/',
-      search: search ? `?${search}` : ''
-    });
+    this.syncQueryToUrl('');
     this.setState({
       query: null,
       searching: false,
@@ -191,7 +210,7 @@ export default class Search extends PureComponent {
   }
 
   renderResultItem(props) {
-    const { item, onPlay } = props;
+    const { item, onPlay, isLoading } = props;
     if (item.type === 'directory') {
       return (
         <DirectoryLink dim to={item.href}>{item.name}</DirectoryLink>
@@ -201,6 +220,7 @@ export default class Search extends PureComponent {
         <>
           <FavoriteButton item={item}/>
           <a onClick={onPlay} href={item.href} tabIndex="-1">{item.name}</a>
+          {isLoading && <Spinner className="BrowseList-spinner"/>}
         </>
       );
     }
@@ -213,6 +233,7 @@ export default class Search extends PureComponent {
       onSongClick,
       currContext,
       currIdx,
+      loadingSongPath,
       scrollContainerRef,
       listRef,
     } = this.props;
@@ -227,7 +248,6 @@ export default class Search extends PureComponent {
                    autoComplete="off"
                    autoCorrect="false"
                    autoCapitalize="none"
-                   autoFocus
                    ref={this.textInput}
                    className="Search-input"
                    value={this.state.totalSongs ? this.state.query || '' : ''}
@@ -247,6 +267,7 @@ export default class Search extends PureComponent {
         <VirtualizedList
           currContext={currContext}
           currIdx={currIdx}
+          loadingSongPath={loadingSongPath}
           onSongClick={onSongClick}
           itemList={this.state.results}
           songContext={this.state.resultsContext}

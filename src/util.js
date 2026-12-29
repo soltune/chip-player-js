@@ -1,9 +1,7 @@
 import pathe from 'pathe';
 
-import { API_BASE, CATALOG_PREFIX } from './config';
+import { API_BASE } from './config';
 import axios from 'redaxios';
-
-const MULTI_SLASH_REGEX = /\/{2,}/g;
 
 export function updateQueryString(newParams) {
   const searchParams = new URLSearchParams(window.location.search);
@@ -98,16 +96,29 @@ export function pathJoin(...parts) {
     .join(sep);
 }
 
-export function getFilepathFromUrl(url) {
-  if (!url) return null;
-  return url.replace(CATALOG_PREFIX, '/').replace(MULTI_SLASH_REGEX, '/');
+export function resolveRelativeUrl(baseUrl, relativePath) {
+  if (!baseUrl) return null;
+  const encoded = String(relativePath)
+    .split('/')
+    .map(segment => encodeURIComponent(segment))
+    .join('/');
+  return new URL(encoded, baseUrl).href;
 }
 
-export function getUrlFromFilepath(filepath) {
-  if (!filepath) return null;
-  // in case it's already encoded
-  try { filepath = decodeURIComponent(filepath); } catch {}
-  return pathJoin(CATALOG_PREFIX, encodeURIComponent(filepath));
+// Fork: URL of a file an engine asks for by its catalog path (gsflib, 2sflib,
+// psflib), next to the song at songUrl. Engines may add extra slashes. Returns
+// null for songs without a URL (dropped local files).
+export function resolveCompanionUrl(songUrl, songFilepath, companionFilepath) {
+  const relativePath = pathe.relative(
+    pathe.dirname(`/${songFilepath}`),
+    pathe.normalize(`/${companionFilepath}`),
+  );
+  return resolveRelativeUrl(songUrl, relativePath);
+}
+
+// Fork: rejects instead of requesting "null" when the song has no URL.
+export function fetchCompanionFile(url) {
+  return url ? fetch(url) : Promise.reject(new Error('Companion file has no URL'));
 }
 
 export function getMetadataUrlForFilepath(filepath) {
@@ -116,18 +127,16 @@ export function getMetadataUrlForFilepath(filepath) {
   return `${API_BASE}/metadata?path=${encodeURIComponent(filepath)}`;
 }
 
-export function getMetadataUrlForCatalogUrl(url) {
-  const filepath = getFilepathFromUrl(url);
-  return getMetadataUrlForFilepath(filepath);
-}
-
-export function ensureEmscFileWithUrl(emscRuntime, filename, url) {
+export function ensureEmscFileWithUrl(emscRuntime, filename, url, signal) {
   if (emscRuntime.FS.analyzePath(filename).exists) {
     console.debug(`${filename} exists in Emscripten file system.`);
     return Promise.resolve(filename);
   } else {
+    if (!url) {
+      return Promise.reject(new Error(`Missing URL for ${filename}`));
+    }
     console.log(`Downloading ${filename}...`);
-    return fetch(url)
+    return fetch(url, signal ? { signal } : undefined)
       .then(response => {
         // Because fetch doesn't reject on 404
         if (!response.ok) throw Error(`HTTP ${response.status} while fetching ${filename}`);
@@ -141,7 +150,14 @@ export function ensureEmscFileWithUrl(emscRuntime, filename, url) {
   }
 }
 
-export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceWrite = false) {
+export function yieldToMain() {
+  if (typeof window !== 'undefined' && 'scheduler' in window && typeof window.scheduler.yield === 'function') {
+    return window.scheduler.yield();
+  }
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceWrite = false, syncToIdb = true) {
   if (!forceWrite && emscRuntime.FS.analyzePath(filename).exists) {
     console.debug(`${filename} exists in Emscripten file system.`);
     return Promise.resolve(filename);
@@ -150,6 +166,9 @@ export function ensureEmscFileWithData(emscRuntime, filename, uint8Array, forceW
     const dir = pathe.dirname(filename);
     emscRuntime.FS.mkdirTree(dir);
     emscRuntime.FS.writeFile(filename, uint8Array);
+    if (!syncToIdb) {
+      return Promise.resolve(filename);
+    }
     return new Promise((resolve, reject) => {
       emscRuntime.FS.syncfs(false, (err) => {
         if (err) {

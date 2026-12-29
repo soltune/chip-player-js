@@ -1,10 +1,8 @@
 let API_BASE = 'https://chiptune.app/api';
-let CATALOG_PREFIX = 'https://gifx.co/music';
 let SOUNDFONT_URL_PATH = 'https://gifx.co/soundfonts';
 
 if (process.env.NODE_ENV === 'development') {
   API_BASE = 'http://localhost:8080/api'; // npm run server - Node.js server on port 8080
-  CATALOG_PREFIX = 'http://localhost:8080/catalog';
   SOUNDFONT_URL_PATH = 'http://localhost:8080/soundfonts';
 }
 
@@ -12,12 +10,12 @@ if (process.env.NODE_ENV === 'development') {
 // Trailing slashes are stripped so both URL styles work with pathJoin.
 const stripTrailingSlash = (url) => url && url.replace(/\/+$/, '');
 API_BASE = stripTrailingSlash(process.env.REACT_APP_API_BASE) || API_BASE;
-CATALOG_PREFIX = stripTrailingSlash(process.env.REACT_APP_CATALOG_PREFIX) || CATALOG_PREFIX;
 SOUNDFONT_URL_PATH = stripTrailingSlash(process.env.REACT_APP_SOUNDFONT_URL_PATH) || SOUNDFONT_URL_PATH;
 
 const MAX_SAMPLE_RATE = 48000; // Higher rates are problematic for some players.
 const MAX_VOICES = 64;
 const REPLACE_STATE_ON_SEEK = false;
+const LOADING_DELAY_MS = 100;
 const FORMATS = [
   '2sf',
   'ay',
@@ -128,11 +126,27 @@ const SOUNDFONTS = [
   },
 ];
 
+const DEFAULT_HEADPHONE_MODE = 'none';
+const DEFAULT_HEADPHONE_MIX = 1;
+const BRIR_MODELS = [
+  { value: 'none', label: 'None', file: null, directDelaySec: 0 },
+  { value: 'control-room', label: 'Control Room (WDR)', file: 'control-room.wav', directDelaySec: 0.00146 },
+  { value: 'listening-room', label: 'Listening Room (Salford)', file: 'listening-room.wav', directDelaySec: 0.00114 },
+  { value: 'living-room', label: 'Living Room (Calypso)', file: 'living-room.wav', directDelaySec: 0.00157 },
+  { value: 'ash-reference', label: 'ASH Reference Room', file: 'ash-reference.wav', directDelaySec: 0.0013 },
+  { value: 'mixing-studio', label: 'Mixing Studio (Studio C)', file: 'mixing-studio.wav', directDelaySec: 0.00119 },
+  { value: 'broadcast-studio', label: 'Broadcast Studio (WDR)', file: 'broadcast-studio.wav', directDelaySec: 0.00149 },
+  { value: 'auditorium', label: 'Auditorium (TU Berlin)', file: 'auditorium.wav', directDelaySec: 0.00159 },
+];
+
 // needs to be a CommonJS module - used in node.js server
 module.exports = {
   API_BASE,
-  CATALOG_PREFIX,
+  BRIR_MODELS,
+  DEFAULT_HEADPHONE_MIX,
+  DEFAULT_HEADPHONE_MODE,
   FORMATS,
+  LOADING_DELAY_MS,
   MAX_SAMPLE_RATE,
   MAX_VOICES,
   REPLACE_STATE_ON_SEEK,

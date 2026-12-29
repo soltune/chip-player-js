@@ -30,13 +30,23 @@ export default class TimeSlider extends React.Component {
     } else if (prevProps.paused === false && this.props.paused === true) {
       clearInterval(this.timer);
     }
+
+    if ((!prevProps.showLoading && this.props.showLoading) || prevProps.songPath !== this.props.songPath) {
+      this.props.onDrag?.(null);
+      this.setState({
+        currentSongPositionMs: 0,
+        draggedSongPositionMs: -1,
+      });
+    }
   }
 
   componentWillUnmount() {
     clearInterval(this.timer);
+    this.props.onDrag?.(null);
   }
 
   getSongPos() {
+    if (!this.props.currentSongDurationMs) return 0;
     return this.state.currentSongPositionMs / this.props.currentSongDurationMs;
   }
 
@@ -56,11 +66,11 @@ export default class TimeSlider extends React.Component {
   }
 
   handlePositionDrag(event) {
-    const pos = event.target ? event.target.value : event;
+    const pos = event?.target ? event.target.value : event;
+    const ms = pos != null ? pos * this.props.currentSongDurationMs : -1;
     // Update current time position label
-    this.setState({
-      draggedSongPositionMs: pos * this.props.currentSongDurationMs,
-    });
+    this.setState({ draggedSongPositionMs: ms });
+    this.props.onDrag?.(ms >= 0 && this.props.currentSongDurationMs > 0 ? ms : null);
   }
 
   handlePositionDrop(event) {
@@ -69,6 +79,7 @@ export default class TimeSlider extends React.Component {
       currentSongPositionMs: this.state.draggedSongPositionMs,
     });
     this.props.onChange(event);
+    this.props.onDrag?.(null);
   }
 
   render() {

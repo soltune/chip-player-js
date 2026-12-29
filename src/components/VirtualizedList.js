@@ -7,12 +7,19 @@ import { findDOMNode } from 'react-dom';
 import { useHistory } from 'react-router-dom';
 import TypeAheadManager from '../TypeAheadManager';
 
+const rowHeightCache = {};
+
+function getCurrentTheme() {
+  return typeof document !== 'undefined' ? (document.documentElement.dataset.theme || 'msdos') : 'msdos';
+}
+
 export default VirtualizedList;
 
 function VirtualizedList(props) {
   const {
     currContext,
     currIdx,
+    loadingSongPath,
     onSongClick,
     itemList,
     songContext,
@@ -26,7 +33,10 @@ function VirtualizedList(props) {
   const arrowKeyStepperRef = useRef();
   const history = useHistory();
   const [selectedRow, setSelectedRow] = useState(0);
-  const [rowHeight, setRowHeight] = useState(20);
+  const [rowHeight, setRowHeight] = useState(() => {
+    const theme = getCurrentTheme();
+    return rowHeightCache[theme] ?? (theme === 'winamp' ? 17 : 19);
+  });
   const updateHistoryRef = useRef();
   const selectedRowRef = useRef(selectedRow);
   const typeAheadRef = useRef();
@@ -74,10 +84,21 @@ function VirtualizedList(props) {
 
   useEffect(() => {
     if (!scrollContainerRef.current) return;
-    const rowHeight = getComputedStyle(scrollContainerRef.current).getPropertyValue('--rowHeight');
-    if (!rowHeight) return;
-    setRowHeight(parseInt(rowHeight, 10));
-  }, [scrollContainerRef]);
+    const theme = getCurrentTheme();
+    if (rowHeightCache[theme] != null) {
+      if (rowHeightCache[theme] !== rowHeight) {
+        setRowHeight(rowHeightCache[theme]);
+      }
+      return;
+    }
+    const computed = getComputedStyle(scrollContainerRef.current).getPropertyValue('--rowHeight');
+    const parsed = parseInt(computed, 10);
+    if (!parsed) return;
+    rowHeightCache[theme] = parsed;
+    if (parsed !== rowHeight) {
+      setRowHeight(parsed);
+    }
+  }, [scrollContainerRef, rowHeight]);
 
   // Create a new 'update history' function.
   useEffect(() => {
@@ -144,11 +165,15 @@ function VirtualizedList(props) {
     setSelectedRow(row);
     // Ensure list is focused after a top-level (Browse, Favorites, etc) navigation.
     if (listRef.current) findDOMNode(listRef.current).focus({ preventScroll: true });
+    // Skip redundant scrollTo(0, 0) when already at top.
+    const container = scrollContainerRef.current;
+    if (!container || (scrollTop === 0 && container.scrollTop === 0)) return;
     // TODO: pass scroll position and selected row from parent, along with itemList.
     // This can't be sync because 'setSelectedRow' is async.
-    setTimeout(() => {
-      scrollContainerRef.current.scrollTo(0, scrollTop);
+    const timer = setTimeout(() => {
+      scrollContainerRef.current?.scrollTo(0, scrollTop);
     }, 0);
+    return () => clearTimeout(timer);
     // We only want to run this scroll-restoration effect when location pathname changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history.location.pathname]);
@@ -185,12 +210,6 @@ function VirtualizedList(props) {
         scrollElement={scrollContainerRef.current}
         onScroll={({ scrollTop }) => {
           listRef.current.scrollToPosition(scrollTop);
-          // Focus problems https://github.com/bvaughn/react-virtualized/issues/776
-          const activeEl = document.activeElement;
-          const isUserInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-          if (!isUserInput) {
-            findDOMNode(listRef.current).focus({ preventScroll: true });
-          }
         }}
       >
         {({ height, registerChild, onChildScroll, scrollTop }) => (
@@ -228,7 +247,8 @@ function VirtualizedList(props) {
                       // Song index may differ from item index if there are directories
                       // const songIndex = item.idx;
                       // const isPlaying = currContext === songContext && currIdx === songIndex;
-                      const isPlaying = currContext && currContext[currIdx] === item.path;
+                      const isPlaying = Boolean(item.path && currContext?.[currIdx]?.path === item.path);
+                      const isLoading = Boolean(loadingSongPath && item.path && item.path === loadingSongPath);
                       const isSelected = index === scrollToRow;
                       const classNames = ['BrowseList-row'];
                       if (isPlaying) classNames.push('Song-now-playing');
@@ -262,6 +282,7 @@ function VirtualizedList(props) {
                         rowRenderer({
                           item,
                           onPlay: onActivateWithIndex,
+                          isLoading,
                         })
                       }</div>;
                     }}

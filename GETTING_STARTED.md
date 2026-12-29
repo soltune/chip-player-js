@@ -232,10 +232,18 @@ a single origin (recommended):
 ```bash
 cat > .env.production.local <<'EOF'
 REACT_APP_API_BASE=/api
-REACT_APP_CATALOG_PREFIX=/catalog
 REACT_APP_SOUNDFONT_URL_PATH=/soundfonts
 EOF
 node scripts/build.js             # -> build/
+```
+
+The server hands out the audio and image URLs, so set the public catalog URL in
+`server/.env.local` as well (an absolute URL; without it production falls back
+to `https://gifx.co/music`):
+
+```bash
+LOCAL_CATALOG_URL='https://my-domain.example/catalog'
+IP_HASH_SECRET='...'              # openssl rand -hex 32
 ```
 
 Run the server under pm2:

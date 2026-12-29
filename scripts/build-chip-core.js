@@ -290,7 +290,6 @@ const chipModules = [
     enabled: true,
     sourceFiles: [
       'ronan.cpp',
-      'scope.cpp',
       'v2mplayer.cpp',
       'v2mconv.cpp',
       'synth_core.cpp',
@@ -679,6 +678,7 @@ const chipModules = [
       '_mdx_calc_log',
       '_mdx_get_title',
       '_mdx_get_length',
+      '_mdx_get_length_ms',
       '_mdx_set_max_loop',
       '_mdx_get_tracks',
       '_mdx_get_current_notes',
@@ -767,7 +767,6 @@ const flags = [
   // Fork: legacy engine code (pmdwin etc.) relies on signed-overflow wrapping;
   // without -fwrapv, -Oz miscompiles it into out-of-bounds heap writes.
   '-fwrapv',
-  '-msimd128',
   // '-s', 'NO_DISABLE_EXCEPTION_CATCHING',
   '-s', 'MALLOC="emmalloc"', // Use the smaller allocator
   '-s', 'STACK_OVERFLOW_CHECK=0', // Disable runtime stack checks for size

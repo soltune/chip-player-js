@@ -1,6 +1,5 @@
 import Player from "./Player.js";
-import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin } from '../util';
-import { CATALOG_PREFIX } from '../config';
+import { ensureEmscFileWithData, ensureEmscFileWithUrl, pathJoin, resolveRelativeUrl } from '../util';
 import { parsePSF } from '../psf';
 import pathe from 'pathe';
 import autoBind from 'auto-bind';
@@ -59,11 +58,11 @@ export default class GSFPlayer extends Player {
     const dir = pathe.dirname(filename);
     const fsFilename = pathJoin(MOUNTPOINT, filename);
     const filePromises = [
-      ensureEmscFileWithData(this.core, fsFilename, data),
+      ensureEmscFileWithData(this.core, fsFilename, data, /*forceWrite=*/false, /*syncToIdb=*/false),
       ...psf.libraries.map(gsflib => {
         const fsGsflibFilename = pathJoin(MOUNTPOINT, dir, gsflib);
-        const url = pathJoin(CATALOG_PREFIX, dir, gsflib);
-        return ensureEmscFileWithUrl(this.core, fsGsflibFilename, url);
+        const url = resolveRelativeUrl(this.songUrl, gsflib);
+        return ensureEmscFileWithUrl(this.core, fsGsflibFilename, url, loadSignal);
       }),
     ];
 

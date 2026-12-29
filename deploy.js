@@ -38,13 +38,46 @@ if (!REMOTE_SSH_HOST || !REMOTE_SERVER_DIR) {
   process.exit(1);
 }
 
-const purgeCloudflare = async () => {
+const purgeCloudflare = async ({ purgeEverything = false, includeCatalog = false } = {}) => {
   const zoneId = process.env.CLOUDFLARE_ZONE_ID;
   const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 
   if (!zoneId || !apiToken) return;
 
-  console.log(chalk.magenta('Triggering Cloudflare Purge...'));
+  let body;
+  let label;
+  if (purgeEverything) {
+    body = { purge_everything: true };
+    label = 'everything';
+  } else {
+    const files = [
+      'https://chiptune.app',
+      'https://chiptune.app/',
+      'https://chiptune.app/index.html',
+      'https://chiptune.app/browse',
+      'https://chiptune.app/favorites',
+      'https://chiptune.app/local',
+      'https://chiptune.app/robots.txt',
+      'https://chiptune.app/sitemap.xml',
+    ];
+
+    if (includeCatalog) {
+      files.push(
+        'https://chiptune.app/api/browse?path=%2F',
+        'https://chiptune.app/api/browse?path=/',
+      );
+    }
+
+    body = { files };
+    label = `${files.length} files`;
+  }
+
+  if (process.env.DRY_RUN === 'true') {
+    console.log(`${chalk.yellow('[DRY RUN]')} Cloudflare purge (${label})`);
+    return;
+  }
+
+  console.log(chalk.magenta(`Triggering Cloudflare Purge (${label})...`));
 
   const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/purge_cache`, {
     method: 'POST',
@@ -52,25 +85,7 @@ const purgeCloudflare = async () => {
       'Authorization': `Bearer ${apiToken}`,
       'Content-Type': 'application/json'
     },
-    // Purging only the HTML is safer and faster than "Purge Everything"
-    body: JSON.stringify({
-      files: [
-        'https://chiptune.app',
-        'https://chiptune.app/',
-        'https://chiptune.app/index.html',
-        'https://chiptune.app/browse',
-        'https://chiptune.app/favorites',
-        'https://chiptune.app/local',
-        'https://chiptune.app/robots.txt',
-        'https://chiptune.app/sitemap.xml'
-      ],
-      // ...or purge everything by prefix:
-      // prefixes: [
-      //   'chiptune.app/browse'
-      // ]
-      // ...or nuke everything:
-      // purge_everything: true
-    })
+    body: JSON.stringify(body)
   });
 
   if (res.ok) {
@@ -152,7 +167,8 @@ const tasks = {
 
       const excludes = [
         'node_modules', '.env', '._*', '.git', '.DS_Store',
-        '*.local', 'users.*', '*.db', '*.db-shm', '*.db-wal'
+        '*.local', 'users.*', '*.db', '*.db-shm', '*.db-wal',
+        '*.bak'
       ].map(e => `--exclude '${e}'`);
 
       runCommand([
@@ -273,7 +289,10 @@ async function run() {
 
     reloadServer();
 
-    await purgeCloudflare();
+    await purgeCloudflare({
+      purgeEverything: selectedKeys.includes('client'),
+      includeCatalog: selectedKeys.includes('catalog'),
+    });
 
     const status = process.env.DRY_RUN === 'true' ? 'simulation' : 'process';
     console.log(chalk.green(`\nDeployment ${status} finished.`));

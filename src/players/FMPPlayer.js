@@ -1,6 +1,6 @@
 import autoBind from 'auto-bind';
 import Player from "./Player.js";
-import {CATALOG_PREFIX} from "../config";
+import { fetchCompanionFile, resolveRelativeUrl } from '../util';
 
 const fileExtensions = [
   'opi', 'ovi', 'ozi'
@@ -114,11 +114,10 @@ class FMPLibWrapper {
     return absolutePath;
   }
 
-  async fetchAndStorePcm(remotePath, pcmFilename) {
+  async fetchAndStorePcm(songUrl, pcmFilename) {
     let hasPcm = this.existsFileData(internalPCMPath, pcmFilename);
     if (!hasPcm) { // there's no cache - try fetching from remote
-      const remotePcmAbsolutePath = this.getAbsolutePath([CATALOG_PREFIX, remotePath, pcmFilename]);
-      hasPcm = await fetch(remotePcmAbsolutePath, {method: 'GET',})
+      hasPcm = await fetchCompanionFile(resolveRelativeUrl(songUrl, pcmFilename))
         .then(response => {
           if (!response.ok) { // 404, 500.. missing pcm can be ignored for playing
             throw Error(response.statusText);
@@ -138,7 +137,7 @@ class FMPLibWrapper {
 
   // signal: the player's load signal. A newer song may be loaded while the PCM
   // files are fetched; its PCM must not be overwritten with this song's.
-  async loadMusicData(sampleRate, path, filename, data, signal) {
+  async loadMusicData(sampleRate, songUrl, filename, data, signal) {
     let buf = this.fmplib._malloc(data.length);
     this.fmplib.HEAPU8.set(data, buf);
     const result = this.fmplib.ccall('fmp_load_file', 'number',
@@ -152,14 +151,14 @@ class FMPLibWrapper {
     console.log('pvi: ' + pviFilename);
     console.log('ppz: ' + ppzFilename);
     if (pviFilename) {
-      const hasPvi = await this.fetchAndStorePcm(path, pviFilename);
+      const hasPvi = await this.fetchAndStorePcm(songUrl, pviFilename);
       if (signal && signal.aborted) return result;
       if (hasPvi) {
         this.loadPvi(this.getAbsolutePath([internalPCMPath, pviFilename]));
       }
     }
     if (ppzFilename) {
-      const hasPpz = await this.fetchAndStorePcm(path, ppzFilename);
+      const hasPpz = await this.fetchAndStorePcm(songUrl, ppzFilename);
       if (signal && signal.aborted) return result;
       if (hasPpz) {
         this.loadPpz(this.getAbsolutePath([internalPCMPath, ppzFilename]));
@@ -536,8 +535,7 @@ export default class FMPPlayer extends Player {
       this.lib.teardown();
     }
 
-    const [path, filename] = this.lib.getPathAndFilename(filepath); // eslint-disable-line
-    return this.lib.loadMusicData(this.sampleRate, path, filepath, data, loadSignal)
+    return this.lib.loadMusicData(this.sampleRate, this.songUrl, filepath, data, loadSignal)
       .then((status) => {
         if (loadSignal.aborted || status !== 0) {
           return;

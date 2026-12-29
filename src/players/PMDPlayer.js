@@ -1,7 +1,7 @@
 import autoBind from 'auto-bind';
 import Player from "./Player.js";
 import ensureRhythmRom from "./rhythmRom.js";
-import {CATALOG_PREFIX} from "../config";
+import { fetchCompanionFile, resolveRelativeUrl } from '../util';
 
 const fileExtensions = [
   'm', 'm2', 'mz'   // PMD
@@ -105,7 +105,7 @@ class PMDLibWrapper {
     return absolutePath;
   }
 
-  loadMusicData(sampleRate, path, filename, data, onMusicLoadFinished) {
+  loadMusicData(sampleRate, songUrl, filename, data, onMusicLoadFinished) {
     let buf = this.pmdlib._malloc(data.length);
     this.pmdlib.HEAPU8.set(data, buf);
     const result = this.pmdlib.ccall('pmd_load_file', 'number',
@@ -132,13 +132,14 @@ class PMDLibWrapper {
 
     Promise.all(
         downloadFiles.map(downloadFile =>
-          fetch(this.getAbsolutePath([CATALOG_PREFIX, path, downloadFile]), {method: 'GET',})
+          fetchCompanionFile(resolveRelativeUrl(songUrl, downloadFile))
               .then(response => {
                 if (!response.ok) { // 404, 500.. missing pcm can be ignored for playing
                   return null;
                 }
                 return response.arrayBuffer();
               })
+              .catch(() => null) // network error, or a local file without a URL
         )
     ).then(buffers => {
       buffers.forEach((buffer, i) => {
@@ -549,7 +550,7 @@ export default class PMDPlayer extends Player {
         this.emit('playerStateUpdate', this.getBasePlayerState());
       }
     };
-    this.lib.loadMusicData(this.sampleRate, path, filepath, data, _onMusicLoadFinished);
+    this.lib.loadMusicData(this.sampleRate, this.songUrl, filepath, data, _onMusicLoadFinished);
   }
 
   createMetadata() {

@@ -7,6 +7,7 @@ import GBAPlayer from '../src/players/GBAPlayer';
 import NDSPlayer from '../src/players/NDSPlayer';
 import PSFPlayer from '../src/players/PSFPlayer';
 import FMPPlayer from '../src/players/FMPPlayer';
+import { resolveCompanionUrl } from '../src/util';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -15,6 +16,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function playSong(player, filepath) {
   player.stop();
   player.beginLoad();
+  player.songUrl = `http://example/catalog/${filepath}`;
   return player.loadData(new Uint8Array([1]), filepath, {});
 }
 
@@ -88,8 +90,10 @@ function stubLib(player) {
 // fetch that answers only when the test says so
 function holdFetches() {
   const fetches = [];
-  globalThis.fetch = () => new Promise(resolve => fetches.push(resolve));
+  const urls = [];
+  globalThis.fetch = url => new Promise(resolve => { urls.push(url); fetches.push(resolve); });
   return {
+    urls,
     pending: () => fetches.length,
     async respondNext() {
       fetches.shift()(new Response(new Uint8Array([1])));
@@ -97,6 +101,14 @@ function holdFetches() {
     },
   };
 }
+
+test('resolveCompanionUrl finds a library relative to the song', () => {
+  const url = 'http://example/catalog/Game%20%231/a.minigsf';
+  assert.equal(resolveCompanionUrl(url, 'Game #1/a.minigsf', 'Game #1//lib 100%.gsflib'), 'http://example/catalog/Game%20%231/lib%20100%25.gsflib');
+  assert.equal(resolveCompanionUrl(url, 'Game #1/a.minigsf', 'Game #1/sub/x.gsflib'), 'http://example/catalog/Game%20%231/sub/x.gsflib');
+  assert.equal(resolveCompanionUrl(url, 'Game #1/a.minigsf', 'Game #1/../x.gsflib'), 'http://example/catalog/x.gsflib');
+  assert.equal(resolveCompanionUrl(null, 'local/a.minigsf', 'local/x.gsflib'), null);
+});
 
 // gba_init / nds_init join directory + "/" + file, so the lib request the
 // engine sends back carries one slash more than the directory the song was
@@ -116,6 +128,10 @@ for (const PlayerClass of [GBAPlayer, NDSPlayer]) {
     await mutes.releaseAll();
     assert.deepEqual(loads, ['a.x', 'a.x']);
     assert.deepEqual(player.lib.loadPaths, ['game/', 'game/']);
+    // The lib sits next to the song, and the retry keeps the song's URL so that
+    // a further lib can be resolved too.
+    assert.deepEqual(fetches.urls, ['http://example/catalog/game/game.lib']);
+    assert.equal(player.songUrl, 'http://example/catalog/game/a.x');
     assert.equal(player.stopped, false);
   });
 }
@@ -307,7 +323,7 @@ for (const [PlayerClass, ext, core] of [
     const sequencer = new Sequencer([player], { read: () => new Uint8Array([1]) }, () => ({}));
     let songEnds = 0;
     player.on('playerSongEnd', () => songEnds++);
-    const songs = [`local/a.${ext}`, `local/b.${ext}`];
+    const songs = [{ path: `local/a.${ext}` }, { path: `local/b.${ext}` }];
 
     sequencer.playContext(songs, 0);
     await settle();
@@ -317,7 +333,7 @@ for (const [PlayerClass, ext, core] of [
     player.processAudio(silentBuffers()); // the engine reports the end
     await settle();
     assert.equal(songEnds, 1);
-    assert.equal(sequencer.getCurrSongPath(), songs[1]);
+    assert.equal(sequencer.getCurrSongPath(), songs[1].path);
     assert.equal(engine.loads.length, 2, 'second song was loaded');
     assert.equal(player.stopped, false, 'second song is playing');
     // stop() ran twice for the first song (natural end, then the Sequencer
