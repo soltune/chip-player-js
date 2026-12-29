@@ -3,7 +3,7 @@ module.exports = {
     name: 'chip-player-api',
     script: 'index.js',
     env: {
-      TZ: 'America/Los_Angeles',
+      TZ: 'Asia/Tokyo',
     },
     env_production: {
       NODE_ENV: 'production',

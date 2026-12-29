@@ -2,8 +2,10 @@ const path = require('path');
 const { LRUCache } = require('lru-cache');
 const { db } = require('./database');
 
-// Force process timezone to Pacific Time if not already set
-const TIMEZONE = 'America/Los_Angeles';
+// Force process timezone to the dashboard's timezone if not already set.
+// Fork: Japan time. The upstream names below (Pacific, Pt) are kept to ease merges.
+// Bump DASHBOARD_VERSION when changing this: cached days are cut at its midnight.
+const TIMEZONE = 'Asia/Tokyo';
 process.env.TZ = process.env.TZ || TIMEZONE;
 
 // Version of dashboard aggregation & caching schema.

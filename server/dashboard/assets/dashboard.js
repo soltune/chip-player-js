@@ -190,8 +190,8 @@
     const cachedTimeEl = document.getElementById('cachedTimestamp');
     if (cachedTimeEl && data.cachedAt) {
       cachedTimeEl.textContent = new Date(data.cachedAt * 1000).toLocaleTimeString('en-US', {
-        timeZone: 'America/Los_Angeles',
-      }) + ' PT';
+        timeZone: 'Asia/Tokyo',
+      }) + ' JST';
     }
   }
 
