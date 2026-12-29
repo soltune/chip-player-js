@@ -2,7 +2,7 @@
  * libADLMIDI is a free Software MIDI synthesizer library with OPL3 emulation
  *
  * Original ADLMIDI code: Copyright (c) 2010-2014 Joel Yliluoma <bisqwit@iki.fi>
- * ADLMIDI Library API:   Copyright (c) 2015-2021 Vitaly Novichkov <admin@wohlnet.ru>
+ * ADLMIDI Library API:   Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru>
  *
  * Library is based on the ADLMIDI, a MIDI player for Linux and Windows with OPL3 emulation:
  * http://iki.fi/bisqwit/source/adlmidi.html
@@ -29,15 +29,25 @@ extern "C" {
 #endif
 
 #define ADLMIDI_VERSION_MAJOR       1
-#define ADLMIDI_VERSION_MINOR       5
-#define ADLMIDI_VERSION_PATCHLEVEL  1
+#define ADLMIDI_VERSION_MINOR       6
+#define ADLMIDI_VERSION_PATCHLEVEL  2
+#define ADLMIDI_VERSION_TWEAK       1
 
 #define ADLMIDI_TOSTR_I(s) #s
 #define ADLMIDI_TOSTR(s) ADLMIDI_TOSTR_I(s)
-#define ADLMIDI_VERSION \
+
+#if ADLMIDI_VERSION_TWEAK == 0
+#   define ADLMIDI_VERSION \
         ADLMIDI_TOSTR(ADLMIDI_VERSION_MAJOR) "." \
         ADLMIDI_TOSTR(ADLMIDI_VERSION_MINOR) "." \
         ADLMIDI_TOSTR(ADLMIDI_VERSION_PATCHLEVEL)
+#else
+#   define ADLMIDI_VERSION \
+        ADLMIDI_TOSTR(ADLMIDI_VERSION_MAJOR) "." \
+        ADLMIDI_TOSTR(ADLMIDI_VERSION_MINOR) "." \
+        ADLMIDI_TOSTR(ADLMIDI_VERSION_PATCHLEVEL) "." \
+        ADLMIDI_TOSTR(ADLMIDI_VERSION_TWEAK)
+#endif
 
 #define ADL_CHIP_SAMPLE_RATE        49716
 
@@ -47,13 +57,16 @@ extern "C" {
 #include <stdint.h>
 typedef uint8_t         ADL_UInt8;
 typedef uint16_t        ADL_UInt16;
+typedef uint32_t        ADL_UInt32;
 typedef int8_t          ADL_SInt8;
 typedef int16_t         ADL_SInt16;
 #else
 typedef unsigned char   ADL_UInt8;
 typedef unsigned short  ADL_UInt16;
+typedef unsigned int    ADL_UInt32;
 typedef char            ADL_SInt8;
 typedef short           ADL_SInt16;
+typedef int             ADL_SInt32;
 #endif
 
 /* == Deprecated function markers == */
@@ -125,7 +138,60 @@ enum ADLMIDI_VolumeModels
     /*! HMI Sound Operating System volume scaling model */
     ADLMIDI_VolumeModel_HMI = 10,
     /*! HMI Sound Operating System volume scaling model, older variant with bugs */
-    ADLMIDI_VolumeModel_HMI_OLD = 11
+    ADLMIDI_VolumeModel_HMI_OLD = 11,
+    /*! Volume model from the AdLib driver for Windows 3.1 */
+    ADLMIDI_VolumeModel_MS_ADLIB = 12,
+    /*! Volume model used by IMF Creator utility */
+    ADLMIDI_VolumeModel_IMF_Creator = 13,
+    /*! Volume model used by Jamie O'Connell's FM Synth driver for Windows 3.x */
+    ADLMIDI_VolumeModel_OConnell = 14,
+    /*! Count of available volume model modes */
+    ADLMIDI_VolumeModel_Count
+};
+
+/*!
+ * \brief Algorithms of channel allocation for new notes
+ */
+enum ADLMIDI_ChannelAlloc
+{
+    /*! Automatical choise of the method according to the volume model and internal preferrences */
+    ADLMIDI_ChanAlloc_AUTO = -1,
+    /*! Take only channels that has expired sounding delay */
+    ADLMIDI_ChanAlloc_OffDelay,
+    /*! Take any first released channel with the same instrument */
+    ADLMIDI_ChanAlloc_SameInst,
+    /*! Take any first released channel */
+    ADLMIDI_ChanAlloc_AnyReleased,
+    /*! Count of available channel allocation modes */
+    ADLMIDI_ChanAlloc_Count
+};
+
+/**
+ * @brief Device types to filter incompatible MIDI tracks, primarily used by HMI/HMP and EMIDI.
+ * Can be combined to enable more tracks.
+ */
+enum ADLMIDI_DeviceFilter
+{
+    ADLMIDI_Device_GeneralMidi      = 0x0001, /* MPU-401 counted as here */
+    ADLMIDI_Device_OPL2             = 0x0002,
+    ADLMIDI_Device_OPL3             = 0x0004,
+    ADLMIDI_Device_MT32             = 0x0008,
+    ADLMIDI_Device_AWE32            = 0x0010,
+    ADLMIDI_Device_WaveBlaster      = 0x0020,
+    ADLMIDI_Device_ProAudioSpectrum = 0x0040,
+    ADLMIDI_Device_SoundMan16       = 0x0080,
+    ADLMIDI_Device_DIGI             = 0x0100, /* Digital samples controlled by MIDI */
+    ADLMIDI_Device_SoundScape       = 0x0200,
+    ADLMIDI_Device_WaveTable        = 0x0400,
+    ADLMIDI_Device_GravisUltrasound = 0x0800,
+    ADLMIDI_Device_PCSpeaker        = 0x1000,
+    ADLMIDI_Device_Callback         = 0x2000,
+    ADLMIDI_Device_SoundMasterII    = 0x4000,
+
+    ADLMIDI_Device_FM               = ADLMIDI_Device_OPL2|ADLMIDI_Device_OPL3|ADLMIDI_Device_ProAudioSpectrum|ADLMIDI_Device_SoundMan16,
+    ADLMIDI_Device_AdLib            = ADLMIDI_Device_OPL2,
+    ADLMIDI_Device_SoundBlaster     = ADLMIDI_Device_OPL2|ADLMIDI_Device_OPL3,
+    ADLMIDI_Device_ANY              = 0xFFFF
 };
 
 /**
@@ -531,9 +597,20 @@ extern ADLMIDI_DECLSPEC void adl_setHTremolo(struct ADL_MIDIPlayer *device, int 
 extern ADLMIDI_DECLSPEC int adl_getHTremolo(struct ADL_MIDIPlayer *device);
 
 /**
- * @brief Override Enable(1) or Disable(0) scaling of modulator volumes. -1 - use bank default scaling of modulator volumes
+ * @brief Override Enable(1) or Disable(0) scaling of modulators by volumes. -1 - use bank default scaling of modulator volumes
  * @param device Instance of the library
  * @param smod 0 - disabled, 1 - enabled
+ *
+ * When this feature is enabled, all the modulators will scale together with the volume
+ * that will cuase an effect of sound smoothing. However, it's better to use the CC74
+ * to explicitly control the volume of modulators when it's needed, otherwise using
+ * of this feature causes a lot of problems. It's possible that this feature will be
+ * removed eventually and this function will become useless.
+ *
+ * IMPORTANT: If you develop music player or plugin, or integrate this to somewhere,
+ * suggested to don't add binding to this feature and keep it always disabled.
+ *
+ * Details: https://github.com/Wohlstand/libOPNMIDI/issues/125
  */
 extern ADLMIDI_DECLSPEC void adl_setScaleModulators(struct ADL_MIDIPlayer *device, int smod);
 
@@ -557,11 +634,44 @@ extern ADLMIDI_DECLSPEC void adl_setFullRangeBrightness(struct ADL_MIDIPlayer *d
 extern ADLMIDI_DECLSPEC void adl_setAutoArpeggio(struct ADL_MIDIPlayer *device, int aaEn);
 
 /**
+ * @brief Get the state of the automatical arpeggio system enable state
+ * @param device Instalce of the library
+ * @return 0 - disabled, 1 - enabled
+ */
+extern ADLMIDI_DECLSPEC int adl_getAutoArpeggio(struct ADL_MIDIPlayer *device);
+
+/**
+ * @brief Enable or disable the handling of events according Apogee Sound System's EMIDI standard for MIDI files
+ * @param device Instance of the library
+ * @param emidiEn 0 - disabled, 1 - enabled
+ *
+ * Note: The mode must be set before loading the MIDI file, otherwise this option will take no effect
+ */
+extern ADLMIDI_DECLSPEC void adl_setModeEMIDI(struct ADL_MIDIPlayer *device, int emidiEn);
+
+/**
  * @brief Enable or disable built-in loop (built-in loop supports 'loopStart' and 'loopEnd' tags to loop specific part)
  * @param device Instance of the library
  * @param loopEn 0 - disabled, 1 - enabled
  */
 extern ADLMIDI_DECLSPEC void adl_setLoopEnabled(struct ADL_MIDIPlayer *device, int loopEn);
+
+/**
+ * @brief Set how many times loop will be played
+ *
+ * Note: The song will be played once if loop has been disabled with no matter which value of loop count was set
+ *
+ * @param device Instance of the library
+ * @param loopCount Number of loops or -1 to loop infinitely
+ */
+extern ADLMIDI_DECLSPEC void adl_setLoopCount(struct ADL_MIDIPlayer *device, int loopCount);
+
+/**
+ * @brief Make song immediately stop on reaching a loop end point
+ * @param device Instance of the library
+ * @param loopHooksOnly 0 - disabled, 1 - enabled
+ */
+extern ADLMIDI_DECLSPEC void adl_setLoopHooksOnly(struct ADL_MIDIPlayer *device, int loopHooksOnly);
 
 /**
  * @brief Enable or disable soft panning with chip emulators
@@ -591,6 +701,32 @@ extern ADLMIDI_DECLSPEC void adl_setVolumeRangeModel(struct ADL_MIDIPlayer *devi
  * @return volume model on success, <0 when any error has occurred
  */
 extern ADLMIDI_DECLSPEC int adl_getVolumeRangeModel(struct ADL_MIDIPlayer *device);
+
+/**
+ * @brief Set the channel allocation mode
+ * @param device Instance of the library
+ * @param chanalloc Channel allocation mode (#ADLMIDI_ChannelAlloc)
+ */
+extern ADLMIDI_DECLSPEC void adl_setChannelAllocMode(struct ADL_MIDIPlayer *device, int chanalloc);
+
+/**
+ * @brief Get the current channel allocation mode
+ * @param device Instance of the library
+ * @return Channel allocation mode (#ADLMIDI_ChannelAlloc)
+ */
+extern ADLMIDI_DECLSPEC int adl_getChannelAllocMode(struct ADL_MIDIPlayer *device);
+
+/**
+ * @brief Assigns the device filter to enable/disable tracks in special formats like HMI/HMP or EMIDI
+ *
+ * The value must be assigned before loading a file, otherwise it will not work as intended.
+ *
+ * When library was built without MIDI sequencer, this function gives no effect.
+ *
+ * @param device Instance of the library
+ * @param mask Mask of the device (#ADLMIDI_DeviceFilter)
+ */
+extern ADLMIDI_DECLSPEC void adl_setDeviceFilterMask(struct ADL_MIDIPlayer *device, ADL_UInt32 mask);
 
 /**
  * @brief Load WOPL bank file from File System
@@ -640,16 +776,37 @@ enum ADL_Emulator
 {
     /*! Nuked OPL3 v. 1.8 */
     ADLMIDI_EMU_NUKED = 0,
-    /*! Nuked OPL3 v. 1.7.4 */
-    ADLMIDI_EMU_NUKED_174,
+    /*! Nuked OPL3 Fast (Optimised fork by tgies) */
+    ADLMIDI_EMU_NUKED_FAST,
     /*! DosBox */
     ADLMIDI_EMU_DOSBOX,
     /*! Opal */
     ADLMIDI_EMU_OPAL,
     /*! Java */
     ADLMIDI_EMU_JAVA,
+    /*! ESFMu */
+    ADLMIDI_EMU_ESFMu,
+    /*! MAME OPL2 */
+    ADLMIDI_EMU_MAME_OPL2,
+    /*! YMFM OPL2 */
+    ADLMIDI_EMU_YMFM_OPL2,
+    /*! YMFM OPL3 */
+    ADLMIDI_EMU_YMFM_OPL3,
+    /*! Nuked OPL2 LLE*/
+    ADLMIDI_EMU_NUKED_OPL2_LLE,
+    /*! Nuked OPL3 LLE*/
+    ADLMIDI_EMU_NUKED_OPL3_LLE,
+    /*! Nuked OPL2 Lite */
+    ADLMIDI_EMU_NUKED_OPL2_LITE,
+    /*! Nuked CQM */
+    ADLMIDI_EMU_NUKED_CQM,
+    /*! DosBox ran in OPL2 mode */
+    ADLMIDI_EMU_DOSBOX_OPL2,
     /*! Count instrument on the level */
-    ADLMIDI_EMU_end
+    ADLMIDI_EMU_end,
+
+    /* Fallbacks */
+    ADLMIDI_EMU_NUKED_174 = ADLMIDI_EMU_NUKED_FAST
 };
 
 /**
@@ -679,6 +836,51 @@ typedef struct {
  * @return 0 on success, <0 when any error has occurred
  */
 extern ADLMIDI_DECLSPEC int adl_setRunAtPcmRate(struct ADL_MIDIPlayer *device, int enabled);
+
+/**
+ * @brief The list of serial port protocols
+ */
+enum ADL_SerialProtocol
+{
+    ADLMIDI_SerialProtocol_Unknown = 0,
+    ADLMIDI_SerialProtocol_ArduinoOPL2,
+    ADLMIDI_SerialProtocol_NukeYktOPL3,
+    ADLMIDI_SerialProtocol_RetroWaveOPL3,
+    ADLMIDI_SerialProtocol_END
+};
+
+/**
+ * @brief Switch the synthesizer into hardware mode using Serial port
+ * @param name The name of the serial port device (it may look different on various platforms. On UNIX-like systems don't type the /dev/ prefix: only name).
+ * @param baud The baud speed of the serial port
+ * @param protocol The binary protocol used to communicate the device (#ADL_SerialProtocol)
+ * @return 0 on success, <0 when any error has occurred
+ */
+extern ADLMIDI_DECLSPEC int adl_switchSerialHW(struct ADL_MIDIPlayer *device,
+                                               const char *name,
+                                               unsigned baud,
+                                               unsigned protocol);
+
+
+/**
+ * \brief The list of possible chip types for DOS hardware interface
+ */
+enum ADL_DOS_ChipType
+{
+    ADLMIDI_DOS_ChipAuto = 0,
+    ADLMIDI_DOS_ChipOPL2,
+    ADLMIDI_DOS_ChipOPL3
+};
+
+/**
+ * @brief Specify the chip type and the base address before initialization.
+ * This function has no effect if library didn't built for DOS with hardware OPL mode
+ * Important: Run this BEFORE creating the instance of the library.
+ * @param chipType
+ * @param baseAddress
+ * @return 0 on success, <0 when any error has occurred
+ */
+extern ADLMIDI_DECLSPEC int adl_switchDOSHW(int chipType, ADL_UInt16 baseAddress);
 
 /**
  * @brief Set 4-bit device identifier. Used by the SysEx processor.
@@ -773,6 +975,27 @@ extern ADLMIDI_DECLSPEC int adl_openFile(struct ADL_MIDIPlayer *device, const ch
  * @return 0 on success, <0 when any error has occurred
  */
 extern ADLMIDI_DECLSPEC int adl_openData(struct ADL_MIDIPlayer *device, const void *mem, unsigned long size);
+
+/**
+ * @brief Switch another song if multi-song file is playing (for example, XMI)
+ *
+ * Note: to set the initial song to load, you should call this function
+ * BBEFORE calling `adl_openFile` or `adl_openData`.  When loaded file has more than
+ * one built-in songs (Usually XMIformat), it will be started from the selected number.
+ * You may call this function to switch another song.
+ *
+ * @param device Instance of the library
+ * @param songNumber Identifier of the track to load (or -1 to mix all tracks as one song)
+ * @return
+ */
+extern ADLMIDI_DECLSPEC void adl_selectSongNum(struct ADL_MIDIPlayer *device, int songNumber);
+
+/**
+ * @brief Retrive the number of songs in a currently opened file
+ * @param device Instance of the library
+ * @return Number of songs in the file. If 1 or less, means, the file has only one song inside.
+ */
+extern ADLMIDI_DECLSPEC int adl_getSongsCount(struct ADL_MIDIPlayer *device);
 
 /**
  * @brief Resets MIDI player (per-channel setup) into initial state
@@ -883,6 +1106,15 @@ enum ADLMIDI_TrackOptions
  * @return 0 on success, <0 when any error has occurred
  */
 extern ADLMIDI_DECLSPEC int adl_setTrackOptions(struct ADL_MIDIPlayer *device, size_t trackNumber, unsigned trackOptions);
+
+/**
+ * @brief Sets the channel of the current sequence enable state
+ * @param device Instance of the library
+ * @param channelNumber Number of the channel (from 0 to 15)
+ * @param enabled 1 to enable and 0 to disable
+ * @return 0 on success, <0 when any error has occurred
+ */
+extern ADLMIDI_DECLSPEC int adl_setChannelEnabled(struct ADL_MIDIPlayer *device, size_t channelNumber, int enabled);
 
 /**
  * @brief Handler of callback trigger events
@@ -1061,9 +1293,42 @@ extern ADLMIDI_DECLSPEC int  adl_generateFormat(struct ADL_MIDIPlayer *device, i
  * @param device Instance of the library
  * @param seconds Previous delay. On a first moment, pass the `0.0`
  * @param granulality Minimal size of one MIDI tick in seconds.
- * @return desired number of seconds until next call. Pass this value into `seconds` field in next time
+ * @return desired number of seconds until next call. On error the <0 value gets returned, =0 at end of the song with disabled loop.
  */
 extern ADLMIDI_DECLSPEC double adl_tickEvents(struct ADL_MIDIPlayer *device, double seconds, double granulality);
+
+/**
+ * @brief Periodic tick handler without iterators.
+ *
+ * Unlike adl_tickEvents(), it doesn't handles iterators, you need to perform
+ * them naually via adl_tickIterators().
+ *
+ * Notice: The function is provided to use it with Hardware OPL3 mode or for the purpose to iterate
+ * MIDI playback without of sound generation.
+ *
+ * DON'T USE IT TOGETHER WITH adl_play() and adl_playFormat() calls
+ * as there are all using this function internally!!!
+ *
+ * @param device Instance of the library
+ * @param seconds Previous delay. On a first moment, pass the `0.0`
+ * @param granulality Minimal size of one MIDI tick in seconds.
+ * @return desired number of seconds until next call. Pass this value into `seconds` field in next time
+ */
+extern ADLMIDI_DECLSPEC double adl_tickEventsOnly(struct ADL_MIDIPlayer *device, double seconds, double granulality);
+
+
+/**
+ * @brief Periodic tick hander for the real-time hardware output
+ *
+ * This function runs a single step of vibrato, auto-arpeggio, and the portamento of @seconds duration.
+ *
+ * When running the libADLMIDI as a real-time driver for the ral hardware, call
+ * this function from the timer and specify the @seconds value with a delay of the single cycle.
+ *
+ * @param device Instance of the library
+ * @param seconds Previous delay. On a first moment, pass the `0.0`
+ */
+extern ADLMIDI_DECLSPEC void adl_tickIterators(struct ADL_MIDIPlayer *device, double seconds);
 
 
 
@@ -1185,6 +1450,71 @@ extern ADLMIDI_DECLSPEC void adl_rt_bankChange(struct ADL_MIDIPlayer *device, AD
  */
 extern ADLMIDI_DECLSPEC int adl_rt_systemExclusive(struct ADL_MIDIPlayer *device, const ADL_UInt8 *msg, size_t size);
 
+/**
+ * @brief Write a raw OPL3 register on a specific chip, bypassing the MIDI driver.
+ *
+ * Exposes libADLMIDI's internal raw-OPL routing (the same path used internally
+ * by IMF/KLM playback) so callers can render formats that store raw OPL
+ * register streams alongside MIDI playback on the same chip. The caller is
+ * fully responsible for the state of the targeted channels (key-on, envelopes,
+ * pan / connection register bits, etc.); libADLMIDI will not patch or manage
+ * it. Because libADLMIDI runs chips in OPL3-extended mode for stereo, callers
+ * feeding an OPL2-only register stream must set the 0x30 bits on 0xC0..0xC8
+ * connection registers themselves, or use adl_rt_rawOPL2Command() which
+ * applies the fixup automatically.
+ *
+ * To avoid the MIDI voice allocator stepping on your raw writes, reserve the
+ * chip channels you intend to use via adl_reserveChipChannels().
+ *
+ * @param device  Instance of the library (from adl_init()).
+ * @param chipId  Zero-based chip index (0..adl_getNumChipsObtained()-1).
+ * @param reg     OPL3 register address. The upper 0x100 bit selects the
+ *                secondary register bank. Valid range 0x000..0x1FF.
+ * @param value   Register value to write (0..255).
+ * @return 1 on success, 0 if chipId is out of range or the device is invalid.
+ */
+extern ADLMIDI_DECLSPEC int adl_rt_rawOPL3(struct ADL_MIDIPlayer *device,
+                                           int chipId,
+                                           ADL_UInt16 reg,
+                                           ADL_UInt8 value);
+
+/**
+ * @brief Reserve chip channels on a given chip so the MIDI driver will not
+ *        allocate voices on them.
+ *
+ * After reservation, adl_rt_rawOplCommand() can be used to drive those
+ * channels directly without MIDI playback stealing their voices. Rhythm-mode
+ * channels (per-chip indices 18..22) may also be reserved.
+ *
+ * Channel indices are per-chip (not global): bit N of channelMask corresponds
+ * to per-chip channel N in [0..NUM_OF_CHANNELS-1] (currently 23, matching the
+ * internal MIDIplay channel count for a single OPL3 chip). For pseudo-4-op
+ * voices reserving the primary 4-op master channel (indices 0..5) is enough
+ * to block the whole voice pair — the passive secondary is only reached via
+ * its primary, so the allocator never acquires it in isolation.
+ *
+ * The reservation persists across partialReset() / resetMIDI() / file loads;
+ * pass channelMask = 0 to release.
+ *
+ * @param device       Instance of the library.
+ * @param chipId       Zero-based chip index (0..adl_getNumChipsObtained()-1).
+ * @param channelMask  Bitmask of per-chip channels to reserve.
+ * @return 0 on success, -1 on invalid device, -2 on chipId out of range.
+ */
+extern ADLMIDI_DECLSPEC int adl_reserveChipChannels(struct ADL_MIDIPlayer *device,
+                                                    int chipId,
+                                                    unsigned int channelMask);
+
+/**
+ * @brief Read back the chip-channel reservation mask previously set via
+ *        adl_reserveChipChannels().
+ * @param device  Instance of the library.
+ * @param chipId  Zero-based chip index.
+ * @return The reservation mask, or 0 if device is null / chipId is out of range.
+ */
+extern ADLMIDI_DECLSPEC unsigned int adl_getReservedChipChannels(struct ADL_MIDIPlayer *device,
+                                                                 int chipId);
+
 
 
 
@@ -1219,7 +1549,18 @@ typedef void (*ADL_NoteHook)(void *userdata, int adlchn, int note, int ins, int 
 typedef void (*ADL_DebugMessageHook)(void *userdata, const char *fmt, ...);
 
 /**
+ * @brief Loop start/end point reach hook
+ * @param userdata Pointer to user data (usually, context of someting)
+ */
+typedef void (*ADL_LoopPointHook)(void *userdata);
+
+/**
  * @brief Set raw MIDI event hook
+ *
+ * CAUTION: Don't call any libADLMIDI API functions from off this hook directly!
+ * Suggestion: Use boolean variables to mark the fact this hook got been called, and then,
+ * apply your action outside of this hook, for example, in the next after audio output call.
+ *
  * @param device Instance of the library
  * @param rawEventHook Pointer to the callback function which will be called on every MIDI event
  * @param userData Pointer to user data which will be passed through the callback.
@@ -1228,6 +1569,11 @@ extern ADLMIDI_DECLSPEC void adl_setRawEventHook(struct ADL_MIDIPlayer *device, 
 
 /**
  * @brief Set note hook
+ *
+ * CAUTION: Don't call any libADLMIDI API functions from off this hook directly!
+ * Suggestion: Use boolean variables to mark the fact this hook got been called, and then,
+ * apply your action outside of this hook, for example, in the next after audio output call.
+ *
  * @param device Instance of the library
  * @param noteHook Pointer to the callback function which will be called on every noteOn MIDI event
  * @param userData Pointer to user data which will be passed through the callback.
@@ -1236,11 +1582,45 @@ extern ADLMIDI_DECLSPEC void adl_setNoteHook(struct ADL_MIDIPlayer *device, ADL_
 
 /**
  * @brief Set debug message hook
+ *
+ * CAUTION: Don't call any libADLMIDI API functions from off this hook directly!
+ * Suggestion: Use boolean variables to mark the fact this hook got been called, and then,
+ * apply your action outside of this hook, for example, in the next after audio output call.
+ *
  * @param device Instance of the library
  * @param debugMessageHook Pointer to the callback function which will be called on every debug message
  * @param userData Pointer to user data which will be passed through the callback.
  */
 extern ADLMIDI_DECLSPEC void adl_setDebugMessageHook(struct ADL_MIDIPlayer *device, ADL_DebugMessageHook debugMessageHook, void *userData);
+
+/**
+ * @brief Set the look start point hook
+ *
+ * CAUTION: Don't call any libADLMIDI API functions from off this hook directly!
+ * Suggestion: Use boolean variables to mark the fact this hook got been called, and then,
+ * apply your action outside of this hook, for example, in the next after audio output call.
+ *
+ * @param device Instance of the library
+ * @param loopStartHook Pointer to the callback function which will be called on every loop start point passing
+ * @param userData Pointer to user data which will be passed through the callback.
+ */
+extern ADLMIDI_DECLSPEC void adl_setLoopStartHook(struct ADL_MIDIPlayer *device, ADL_LoopPointHook loopStartHook, void *userData);
+
+/**
+ * @brief Set the look start point hook
+ *
+ * CAUTION: Don't call any libADLMIDI API functions from off this hook directly!
+ * Suggestion: Use boolean variables to mark the fact this hook got been called, and then,
+ * apply your action outside of this hook, for example, in the next after audio output call.
+ *
+ * If you want to switch the song after calling this hook, suggested to call the function
+ * adl_setLoopHooksOnly(device, 1) to immediately stop the song on reaching the loop point
+ *
+ * @param device Instance of the library
+ * @param loopStartHook Pointer to the callback function which will be called on every loop start point passing
+ * @param userData Pointer to user data which will be passed through the callback.
+ */
+extern ADLMIDI_DECLSPEC void adl_setLoopEndHook(struct ADL_MIDIPlayer *device, ADL_LoopPointHook loopEndHook, void *userData);
 
 /**
  * @brief Get a textual description of the channel state. For display only.

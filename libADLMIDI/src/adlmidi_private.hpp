@@ -2,7 +2,7 @@
  * libADLMIDI is a free Software MIDI synthesizer library with OPL3 emulation
  *
  * Original ADLMIDI code: Copyright (c) 2010-2014 Joel Yliluoma <bisqwit@iki.fi>
- * ADLMIDI Library API:   Copyright (c) 2015-2021 Vitaly Novichkov <admin@wohlnet.ru>
+ * ADLMIDI Library API:   Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru>
  *
  * Library is based on the ADLMIDI, a MIDI player for Linux and Windows with OPL3 emulation:
  * http://iki.fi/bisqwit/source/adlmidi.html
@@ -60,9 +60,6 @@ typedef int32_t ssize_t;
 #endif
 
 #if defined(__DJGPP__) || (defined(__WATCOMC__) && (defined(__DOS__) || defined(__DOS4G__) || defined(__DOS4GNZ__)))
-#   ifndef ADLMIDI_HW_OPL
-#       define ADLMIDI_HW_OPL
-#   endif
 #   include <conio.h>
 #   ifdef __DJGPP__
 #       include <pc.h>
@@ -73,16 +70,10 @@ typedef int32_t ssize_t;
 #   endif
 #endif
 
-#include <vector>
-#include <list>
 #include <string>
 //#ifdef __WATCOMC__
 //#include <myset.h> //TODO: Implemnet a workaround for OpenWatcom to fix a crash while using those containers
 //#include <mymap.h>
-//#else
-#include <map>
-#include <set>
-#include <new> // nothrow
 //#endif
 #include <cstdlib>
 #include <cstring>
@@ -150,6 +141,9 @@ typedef class OPL3 Synth;
 
 #define ADLMIDI_BUILD
 #include "adlmidi.h"    //Main API
+#ifdef ENABLE_HW_OPL_DOS
+#   include "adlmidi_dos.h" // DOS-only API
+#endif
 
 #include "adlmidi_ptr.hpp"
 
@@ -157,7 +151,7 @@ class MIDIplay;
 
 #define ADL_UNUSED(x) (void)x
 
-#ifdef ADLMIDI_HW_OPL
+#ifdef ENABLE_HW_OPL_DOS
 #define ADL_MAX_CHIPS 1
 #define ADL_MAX_CHIPS_STR "1" //Why not just "#MaxCards" ? Watcom fails to pass this with "syntax error" :-P
 #else
@@ -214,6 +208,12 @@ inline int32_t adl_cvtU32(int32_t x)
     return (uint32_t)adl_cvtS32(x) - (uint32_t)INT32_MIN;
 }
 
+template<typename T>
+void adl_fill_vector(std::vector<T > &v, const T &value)
+{
+    for(typename std::vector<T>::iterator it = v.begin(); it != v.end(); ++it)
+        *it = value;
+}
 
 #if defined(ADLMIDI_AUDIO_TICK_HANDLER)
 extern void adl_audioTickHandler(void *instance, uint32_t chipId, uint32_t rate);
@@ -229,6 +229,20 @@ extern int adlCalculateFourOpChannels(MIDIplay *play, bool silent = false);
 
 #ifndef DISABLE_EMBEDDED_BANKS
 extern void adlFromInstrument(const BanksDump::InstrumentEntry &instIn, OplInstMeta &instOut);
+#endif
+
+// DOS specific tricks
+#ifdef ENABLE_HW_OPL_DOS
+extern void adl_lock_code(void);
+extern void adl_unlock_code(void);
+
+// Dummies to identify the code position addresses
+
+extern void adl_pub_dpmi_lock_begin();
+extern void adl_pub_dpmi_lock_end();
+
+extern void adl_seq_dpmi_lock_begin();
+extern void adl_seq_dpmi_lock_end();
 #endif
 
 #endif // ADLMIDI_PRIVATE_HPP

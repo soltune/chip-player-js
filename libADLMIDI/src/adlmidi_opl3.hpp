@@ -2,7 +2,7 @@
  * libADLMIDI is a free Software MIDI synthesizer library with OPL3 emulation
  *
  * Original ADLMIDI code: Copyright (c) 2010-2014 Joel Yliluoma <bisqwit@iki.fi>
- * ADLMIDI Library API:   Copyright (c) 2015-2021 Vitaly Novichkov <admin@wohlnet.ru>
+ * ADLMIDI Library API:   Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru>
  *
  * Library is based on the ADLMIDI, a MIDI player for Linux and Windows with OPL3 emulation:
  * http://iki.fi/bisqwit/source/adlmidi.html
@@ -26,10 +26,9 @@
 
 #include "oplinst.h"
 #include "adlmidi_ptr.hpp"
+#include "adlmidi_arr.hpp"
 #include "adlmidi_private.hpp"
 #include "adlmidi_bankmap.h"
-
-#define BEND_COEFFICIENT                172.4387
 
 #define OPL3_CHANNELS_MELODIC_BASE      0
 #define OPL3_CHANNELS_RHYTHM_BASE       18
@@ -38,6 +37,7 @@
 #define NUM_OF_4OP_CHANNELS             6
 #define NUM_OF_2OP_CHANNELS             18
 #define NUM_OF_2x2_CHANNELS             9
+#define NUM_OF_OPL2_CHANNELS            9
 #define NUM_OF_RM_CHANNELS              5
 
 /**
@@ -45,6 +45,13 @@
  */
 class OPL3
 {
+#if defined(__DJGPP__)
+public:
+    void dpmi_lock_begin() {}
+private:
+    DPMILocker<OPL3> m_dpmi_locker;
+#endif
+
     friend class MIDIplay;
     friend class AdlInstrumentTester;
     friend int adlCalculateFourOpChannels(MIDIplay *play, bool silent);
@@ -59,20 +66,79 @@ public:
     uint32_t m_numChannels;
     //! Just a padding. Reserved.
     char _padding[4];
-#ifndef ADLMIDI_HW_OPL
     //! Running chip emulators
-    std::vector<AdlMIDI_SPtr<OPLChipBase > > m_chips;
-#endif
+    adl_array<AdlMIDI_SPtr<OPLChipBase >, true> m_chips;
 
 private:
     //! Cached patch data, needed by Touch()
-    std::vector<OplTimbre>    m_insCache;
+    adl_array<const OplTimbre*> m_insCache;
+    adl_array<bool> m_insCacheModified;
     //! Value written to B0, cached, needed by NoteOff.
     /*! Contains Key on/off state, octave block and frequency number values
      */
-    std::vector<uint32_t>   m_keyBlockFNumCache;
+    adl_array<uint32_t>   m_keyBlockFNumCache;
     //! Cached BD registry value (flags register: DeepTremolo, DeepVibrato, and RhythmMode)
-    std::vector<uint32_t>   m_regBD;
+    adl_array<uint32_t>   m_regBD;
+    //! Cached C0 register value (primarily for the panning state)
+    adl_array<uint8_t>    m_regC0;
+
+#ifdef ADLMIDI_ENABLE_HW_SERIAL
+    bool        m_serial;
+    std::string m_serialName;
+    unsigned    m_serialBaud;
+    unsigned    m_serialProtocol;
+#endif
+    //! Does loaded emulator supports soft panning?
+    bool m_softPanningSup;
+    //! Current type of chip
+    int  m_currentChipType;
+    //! Number channels per chip
+    size_t m_perChipChannels;
+
+    /*!
+     * \brief Current state of the synth (if values matched to setup, chips and arrays won't be fully re-created)
+     */
+    struct State
+    {
+        int         emulator;
+        uint32_t    numChips;
+        unsigned long pcm_rate;
+
+        State()
+        {
+            clear();
+        }
+
+        void clear()
+        {
+            emulator = -2;
+            numChips = 0;
+            pcm_rate = 0;
+        }
+
+        bool cmp_rate(unsigned long rate)
+        {
+            bool ret = pcm_rate != rate;
+
+            if(ret)
+                pcm_rate = rate;
+
+            return ret;
+        }
+
+        bool cmp(int emu, uint32_t chips)
+        {
+            bool ret = emu != emulator || chips != numChips;
+
+            if(ret)
+            {
+                emulator = emu;
+                numChips = chips;
+            }
+
+            return ret;
+        }
+    } m_curState;
 
 public:
     /**
@@ -159,8 +225,27 @@ public:
         //! HMI Sound Operating System volume scale table
         VOLUME_HMI,
         //! HMI Sound Operating System volume scale model, older variant
-        VOLUME_HMI_OLD
+        VOLUME_HMI_OLD,
+        //! Volume model from the AdLib driver for Windows 3.1
+        VOLUME_MS_ADLIB,
+        //! Uses DMX fixed volume model and "same-instrument" channel allocation
+        VOLUME_IMF_CREATOR,
+        //! Jamie O'Connell's FM Synth driver
+        VOLUME_OCONNELL,
+
+        /* !! Insert new PUBLIC enum leafs to HERE, NOT BELOW! !! */
+
+        //! [PRIVATE] Volume model specific to RSXX format playing, should never being refered in WOPL file!
+        VOLUME_RSXX
     } m_volumeScale;
+
+    //! Frequency computation function
+    uint16_t (*m_getFreq)(double tone, uint32_t *mul_offset);
+    //! OPL Volume computation function
+    void (*m_getVolume)(struct OPLVolume_t *v);
+
+    //! Channel allocation algorithm
+    ADLMIDI_ChannelAlloc m_channelAlloc;
 
     //! Reserved
     char _padding3[8];
@@ -187,7 +272,9 @@ public:
         //! Rhythm-mode Hi-Hat
         ChanCat_Rhythm_HiHat    = 7,
         //! Rhythm-mode Secondary channel
-        ChanCat_Rhythm_Secondary    = 8
+        ChanCat_Rhythm_Secondary    = 8,
+        //! Here is no channel used (OPL2 only)
+        ChanCat_None = 9
     };
 
     //! Category of the channel
@@ -199,7 +286,7 @@ public:
         7 = percussion Hihat
         8 = percussion Secondary
     */
-    std::vector<uint32_t> m_channelCategory;
+    adl_array<uint32_t> m_channelCategory;
 
 
     /**
@@ -219,10 +306,21 @@ public:
     bool setupLocked();
 
     /**
+     * @brief Changes the volume model and assigns frequency formula
+     * @param model
+     */
+    void setFrequencyModel(VolumesScale model);
+
+    /**
      * @brief Choose one of embedded banks
      * @param bank ID of the bank
      */
     void setEmbeddedBank(uint32_t bank);
+
+    /**
+     * @brief Clears the selected instruments cache
+     */
+    void clearInstCache();
 
     /**
      * @brief Write data to OPL3 chip register
@@ -283,7 +381,7 @@ public:
      * @param c Channel of chip (Emulated chip choosing by next formula: [c = ch + (chipId * 23)])
      * @param instrument Instrument data to set into the chip channel
      */
-    void setPatch(size_t c, const OplTimbre &instrument);
+    void setPatch(size_t c, const OplTimbre *instrument);
 
     /**
      * @brief Set panpot position
@@ -318,12 +416,10 @@ public:
      */
     ADLMIDI_VolumeModels getVolumeScaleModel();
 
-    #ifndef ADLMIDI_HW_OPL
     /**
      * @brief Clean up all running emulated chip instances
      */
     void clearChips();
-    #endif
 
     /**
      * @brief Reset chip properties and initialize them
@@ -332,6 +428,29 @@ public:
      * @param audioTickHandler PCM-accurate clock hook
      */
     void reset(int emulator, unsigned long PCM_RATE, void *audioTickHandler);
+
+    /**
+     * @brief Toggles the OPL3 mode on or off. On OPL3 chips the OPL3 mode is on, but if need OPL2 mode, then this function can be used.
+     * @param en Enable OPL3 mode or set OPL2 mode
+     */
+    void toggleOPL3(bool en);
+
+    void initChip(size_t chip);
+
+#ifdef ADLMIDI_ENABLE_HW_SERIAL
+    /**
+     * @brief Reset chip properties for hardware use
+     * @param emulator
+     * @param PCM_RATE
+     * @param audioTickHandler
+     */
+    void resetSerial(const std::string &serialName, unsigned int baud, unsigned int protocol);
+#endif
+
+#if defined(__DJGPP__)
+public:
+    void dpmi_lock_end() {}
+#endif
 };
 
 /**
