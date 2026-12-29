@@ -550,6 +550,7 @@ export default class MIDIPlayer extends Player {
     if (opl3def) {
       const opl3banks = opl3def.options[0].items;
       const findBank = (str) => opl3banks.findIndex(bank => bank.label.indexOf(str) > -1);
+      // libADLMIDI 1.6 names the DMX banks after their authors instead of the games.
       let bankId = null;
       if (fp.indexOf('[rick]') > -1) {
         bankId = findBank('Descent:: Rick');
@@ -572,15 +573,16 @@ export default class MIDIPlayer extends Player {
       } else if (fp.indexOf('system shock') > -1) {
         bankId = findBank('System Shock');
       } else if (fp.indexOf('/hexen') > -1 || fp.indexOf('/heretic') > -1) {
-        bankId = findBank('Hexen');
+        bankId = findBank('Cygnus Studios');
       } else if (fp.indexOf('/raptor') > -1) {
-        bankId = findBank('Raptor');
+        bankId = findBank('Scott Host');
       } else if (fp.indexOf('/doom 2') > -1) {
-        bankId = findBank('Doom 2');
+        bankId = findBank('Bobby Prince v2');
       } else if (fp.indexOf('/doom') > -1) {
-        bankId = findBank('DOOM');
+        bankId = findBank('Bobby Prince v1');
       }
-      if (bankId != null) {
+      // findBank returns -1 if libADLMIDI renames a bank; fall back to the default then.
+      if (bankId != null && bankId >= 0) {
         return bankId;
       }
     }

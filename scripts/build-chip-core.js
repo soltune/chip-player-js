@@ -246,6 +246,7 @@ const chipModules = [
     name: 'libADLMIDI',
     enabled: true,
     sourceFiles: [
+      'chips/dosbox_opl2.cpp', // the DOSBox core also serves OPL2 mode
       'chips/dosbox_opl3.cpp',
       'chips/dosbox/dbopl.cpp',
       'wopl/wopl_file.c',
@@ -255,6 +256,14 @@ const chipModules = [
       'adlmidi_midiplay.cpp',
       'adlmidi_opl3.cpp',
       'adlmidi_private.cpp',
+      'models/model_ail.c',
+      'models/model_apogee.c',
+      'models/model_dmx.c',
+      'models/model_generic.c',
+      'models/model_hmi_sos.c',
+      'models/model_msadlib.c',
+      'models/model_oconnell.c',
+      'models/model_win9x.c',
     ].map(file => 'libADLMIDI/src/' + file),
     exportedFunctions: [
       '_adl_init',
@@ -282,6 +291,9 @@ const chipModules = [
       '-DADLMIDI_DISABLE_NUKED_EMULATOR',
       '-DADLMIDI_DISABLE_JAVA_EMULATOR',
       '-DADLMIDI_DISABLE_OPAL_EMULATOR',
+      '-DADLMIDI_DISABLE_ESFMU_EMULATOR',
+      '-DADLMIDI_DISABLE_MAME_OPL2_EMULATOR',
+      '-DADLMIDI_DISABLE_YMFM_EMULATOR',
       // '-DADLMIDI_DISABLE_DOSBOX_EMULATOR', // DOSBOX is recommended OPL3 core
     ],
   },

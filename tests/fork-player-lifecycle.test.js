@@ -3,10 +3,12 @@
 // `npm run test:fork-player-lifecycle`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import GBAPlayer from '../src/players/GBAPlayer';
 import NDSPlayer from '../src/players/NDSPlayer';
 import PSFPlayer from '../src/players/PSFPlayer';
 import FMPPlayer from '../src/players/FMPPlayer';
+import MIDIPlayer from '../src/players/MIDIPlayer';
 import { resolveCompanionUrl } from '../src/util';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -467,4 +469,30 @@ test('StreamPlayer reports the end of the stream, after the silence between song
     assert.equal(songEnds, 1);
     assert.equal(player.stopped, true);
   }
+});
+
+test('MIDIPlayer finds an OPL3 bank for every game it knows in the bundled libADLMIDI', () => {
+  // The names come from the library source, so a rename there fails here.
+  const source = readFileSync('libADLMIDI/src/inst_db.cpp', 'utf8');
+  const table = source.slice(source.indexOf('g_embeddedBanks[]'), source.indexOf('#define q(x)'));
+  const labels = [...table.matchAll(/\{0x\w+,\d+,\d+,"([^"]*)"/g)].map(m => m[1]);
+  assert.equal(labels.length, Number(source.match(/g_embeddedBanksCount = (\d+)/)[1]));
+  const player = Object.create(MIDIPlayer.prototype);
+  const setBanks = names => {
+    player.paramDefs = [{ id: 'opl3bank', options: [{ items: names.map((label, value) => ({ label, value })) }] }];
+  };
+  setBanks(labels);
+  const expected = {
+    'PC/Descent/game01 [Rick].mid': 5, 'PC/Descent/game01 [Ham].mid': 4, 'PC/Descent/game01 [Int].mid': 3,
+    'PC/Descent 2/a.mid': 6, 'PC/Magic Carpet/a.mid': 21, 'PC/Duke Nukem 3D/a.mid': 62,
+    'PC/Wacky Wheels/a.mid': 74, 'PC/Warcraft 2/a.mid': 18, 'PC/Warcraft/a.mid': 18, 'PC/System Shock/a.mid': 45,
+    'PC/Hexen/a.mid': 15, 'PC/Heretic/a.mid': 15, 'PC/Raptor/a.mid': 64, 'PC/Doom 2/a.mid': 14, 'PC/Doom/a.mid': 16,
+  };
+  for (const [path, bank] of Object.entries(expected)) {
+    assert.equal(player.getOpl3bankBasedOnFilename(path), bank, path);
+  }
+  assert.match(labels[58], /Win9x/, 'the default bank');
+  assert.equal(player.getOpl3bankBasedOnFilename('PC/Other/a.mid'), null);
+  setBanks(['Renamed']);
+  assert.equal(player.getOpl3bankBasedOnFilename('PC/Doom/a.mid'), null, 'an unknown bank falls back to the default');
 });
