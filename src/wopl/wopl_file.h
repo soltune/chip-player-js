@@ -1,7 +1,7 @@
 /*
  * Wohlstand's OPL3 Bank File - a bank format to store OPL3 timbre data and setup
  *
- * Copyright (c) 2015-2021 Vitaly Novichkov <admin@wohlnet.ru>
+ * Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru>
  *
  * Permission is hereby granted, free of charge, to any person obtaining
  * a copy of this software and associated documentation files (the "Software"),
@@ -60,7 +60,9 @@ typedef enum WOPLFileFlags
     /* Enable Deep-Tremolo flag */
     WOPL_FLAG_DEEP_TREMOLO = 0x01,
     /* Enable Deep-Vibrato flag */
-    WOPL_FLAG_DEEP_VIBRATO = 0x02
+    WOPL_FLAG_DEEP_VIBRATO = 0x02,
+    /* Enable MT32 defaults (127 initials and octave-wide pitch bend by default, etc.) */
+    WOPL_FLAG_MT32 = 0x04
 } WOPLFileFlags;
 
 /* Volume scaling model implemented in the libADLMIDI */
@@ -88,12 +90,14 @@ typedef enum WOPL_InstrumentFlags
     WOPL_Ins_Pseudo4op  = 0x02,
     /* Is a blank instrument entry */
     WOPL_Ins_IsBlank    = 0x04,
+    /* Should melodic note play a fixed tone? */
+    WOPL_Ins_FixedNote  = 0x40,
 
     /* RythmMode flags mask */
-    WOPL_RhythmModeMask  = 0x38,
+    WOPL_RhythmModeMask = 0x38,
 
     /* Mask of the flags range */
-    WOPL_Ins_ALL_MASK   = 0x07
+    WOPL_Ins_ALL_MASK   = 0x47
 } WOPL_InstrumentFlags;
 
 typedef enum WOPL_RhythmMode

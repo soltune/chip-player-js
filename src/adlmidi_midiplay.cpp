@@ -2,7 +2,7 @@
  * libADLMIDI is a free Software MIDI synthesizer library with OPL3 emulation
  *
  * Original ADLMIDI code: Copyright (c) 2010-2014 Joel Yliluoma <bisqwit@iki.fi>
- * ADLMIDI Library API:   Copyright (c) 2015-2021 Vitaly Novichkov <admin@wohlnet.ru>
+ * ADLMIDI Library API:   Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru>
  *
  * Library is based on the ADLMIDI, a MIDI player for Linux and Windows with OPL3 emulation:
  * http://iki.fi/bisqwit/source/adlmidi.html
@@ -25,7 +25,8 @@
 #include "adlmidi_opl3.hpp"
 #include "adlmidi_private.hpp"
 #ifndef ADLMIDI_DISABLE_MIDI_SEQUENCER
-#include "midi_sequencer.hpp"
+#   define BWMIDI_ENABLE_OPL_MUSIC_SUPPORT
+#   include "midiseq/midi_sequencer.hpp"
 #endif
 
 // Minimum life time of percussion notes
@@ -63,6 +64,12 @@ void MIDIplay::AdlChannel::addAge(int64_t us)
 }
 
 MIDIplay::MIDIplay(unsigned long sampleRate):
+#ifdef ADLMIDI_ENABLE_HW_DOS
+    m_dpmi_locker(this),
+#endif
+#ifndef ADLMIDI_DISABLE_MIDI_SEQUENCER
+    m_sequencerDeviceMask(ADLMIDI_Device_OPL2 | ADLMIDI_Device_OPL3),
+#endif
     m_cmfPercussionMode(false),
     m_sysExDeviceId(0),
     m_synthMode(Mode_XG),
@@ -71,27 +78,36 @@ MIDIplay::MIDIplay(unsigned long sampleRate):
     , m_audioTickCounter(0)
 #endif
 {
-    m_midiDevices.clear();
-
     m_setup.emulator = adl_getLowestEmulator();
     m_setup.runAtPcmRate = false;
 
-    m_setup.PCM_RATE   = sampleRate;
+#ifdef ADLMIDI_ENABLE_HW_SERIAL
+    m_setup.serial = false;
+    m_setup.serialName = std::string();
+    m_setup.serialBaud = 0;
+    m_setup.serialProtocol = 0;
+#endif
+
+    m_setup.PCM_RATE = sampleRate;
     m_setup.mindelay = 1.0 / (double)m_setup.PCM_RATE;
     m_setup.maxdelay = 512.0 / (double)m_setup.PCM_RATE;
 
-    m_setup.bankId    = 0;
+    m_setup.bankId = 0;
     m_setup.numFourOps = -1;
-    m_setup.numChips   = 2;
-    m_setup.deepTremoloMode     = -1;
-    m_setup.deepVibratoMode     = -1;
-    m_setup.rhythmMode   = -1;
-    m_setup.logarithmicVolumes  = false;
+#ifdef ADLMIDI_ENABLE_HW_DOS
+    m_setup.numChips = 1;
+#else
+    m_setup.numChips = 2;
+#endif
+    m_setup.deepTremoloMode = -1;
+    m_setup.deepVibratoMode = -1;
+    m_setup.rhythmMode = -1;
+    m_setup.logarithmicVolumes = false;
     m_setup.volumeScaleModel = ADLMIDI_VolumeModel_AUTO;
     //m_setup.SkipForward = 0;
-    m_setup.scaleModulators     = -1;
+    m_setup.scaleModulators = -1;
     m_setup.fullRangeBrightnessCC74 = false;
-    m_setup.enableAutoArpeggio = true;
+    m_setup.enableAutoArpeggio = false;
     m_setup.delay = 0.0;
     m_setup.carry = 0.0;
     m_setup.tick_skip_samples_delay = 0;
@@ -108,17 +124,14 @@ MIDIplay::MIDIplay(unsigned long sampleRate):
 }
 
 MIDIplay::~MIDIplay()
-{
-}
+{}
 
 void MIDIplay::applySetup()
 {
     Synth &synth = *m_synth;
 
     synth.m_musicMode = Synth::MODE_MIDI;
-
     m_setup.tick_skip_samples_delay = 0;
-
     synth.m_runAtPcmRate = m_setup.runAtPcmRate;
 
 #ifndef DISABLE_EMBEDDED_BANKS
@@ -128,18 +141,19 @@ void MIDIplay::applySetup()
         synth.m_insBankSetup.volumeModel = (b.bankSetup & 0x00FF);
         synth.m_insBankSetup.deepTremolo = (b.bankSetup >> 8 & 0x0001) != 0;
         synth.m_insBankSetup.deepVibrato = (b.bankSetup >> 8 & 0x0002) != 0;
+        synth.m_insBankSetup.mt32defaults = (b.bankSetup >> 8 & 0x0004) != 0;
     }
 #endif
 
-    synth.m_deepTremoloMode     = m_setup.deepTremoloMode < 0 ?
-                            synth.m_insBankSetup.deepTremolo :
-                            (m_setup.deepTremoloMode != 0);
-    synth.m_deepVibratoMode     = m_setup.deepVibratoMode < 0 ?
-                            synth.m_insBankSetup.deepVibrato :
-                            (m_setup.deepVibratoMode != 0);
-    synth.m_scaleModulators     = m_setup.scaleModulators < 0 ?
-                            synth.m_insBankSetup.scaleModulators :
-                            (m_setup.scaleModulators != 0);
+    synth.m_deepTremoloMode = m_setup.deepTremoloMode < 0 ?
+                              synth.m_insBankSetup.deepTremolo :
+                              (m_setup.deepTremoloMode != 0);
+    synth.m_deepVibratoMode = m_setup.deepVibratoMode < 0 ?
+                              synth.m_insBankSetup.deepVibrato :
+                              (m_setup.deepVibratoMode != 0);
+    synth.m_scaleModulators = m_setup.scaleModulators < 0 ?
+                              synth.m_insBankSetup.scaleModulators :
+                              (m_setup.scaleModulators != 0);
 
     if(m_setup.logarithmicVolumes)
         synth.setVolumeScaleModel(ADLMIDI_VolumeModel_NativeOPL3);
@@ -147,7 +161,7 @@ void MIDIplay::applySetup()
         synth.setVolumeScaleModel(static_cast<ADLMIDI_VolumeModels>(m_setup.volumeScaleModel));
 
     if(m_setup.volumeScaleModel == ADLMIDI_VolumeModel_AUTO)//Use bank default volume model
-        synth.m_volumeScale = (Synth::VolumesScale)synth.m_insBankSetup.volumeModel;
+        synth.setFrequencyModel((Synth::VolumesScale)synth.m_insBankSetup.volumeModel);
 
     synth.m_numChips    = m_setup.numChips;
     m_cmfPercussionMode = false;
@@ -157,9 +171,13 @@ void MIDIplay::applySetup()
     else
         adlCalculateFourOpChannels(this, true);
 
-    synth.reset(m_setup.emulator, m_setup.PCM_RATE, this);
-    m_chipChannels.clear();
+    chipReset();
     m_chipChannels.resize(synth.m_numChannels);
+
+    // Preserve caller's chip-channel reservations across chip resets;
+    // just grow the vector to match the new chip count if needed.
+    if(m_reservedChipChannels.size < synth.m_numChips)
+        m_reservedChipChannels.resize_fill(synth.m_numChips, 0u);
 
     // Reset the arpeggio counter
     m_arpeggioCounter = 0;
@@ -171,9 +189,13 @@ void MIDIplay::partialReset()
     realTime_panic();
     m_setup.tick_skip_samples_delay = 0;
     synth.m_runAtPcmRate = m_setup.runAtPcmRate;
-    synth.reset(m_setup.emulator, m_setup.PCM_RATE, this);
-    m_chipChannels.clear();
+    chipReset();
+
     m_chipChannels.resize((size_t)synth.m_numChannels);
+
+    if(m_reservedChipChannels.size < synth.m_numChips)
+        m_reservedChipChannels.resize_fill(synth.m_numChips, 0u);
+
     resetMIDIDefaults();
 }
 
@@ -185,32 +207,56 @@ void MIDIplay::resetMIDI()
     m_synthMode = Mode_XG;
     m_arpeggioCounter = 0;
 
-    m_midiChannels.clear();
-    m_midiChannels.resize(16, MIDIchannel());
+    std::memset(m_midiDevices, 0, sizeof(m_midiDevices));
+    std::memset(m_currentMidiDevice, 0, sizeof(m_currentMidiDevice));
+    m_midiDevicesUsed = 0;
+
+    m_midiChannels.resize_fill(16, MIDIchannel());
 
     resetMIDIDefaults();
 
+#ifndef ENABLE_HW_OPL_DOS
     caugh_missing_instruments.clear();
     caugh_missing_banks_melodic.clear();
     caugh_missing_banks_percussion.clear();
+#endif
+}
+
+void MIDIplay::chipReset()
+{
+    Synth &synth = *m_synth;
+
+#ifdef ADLMIDI_ENABLE_HW_SERIAL
+    if(m_setup.serial)
+    {
+        synth.resetSerial(m_setup.serialName, m_setup.serialBaud, m_setup.serialProtocol);
+        return;
+    }
+#endif
+
+    synth.reset(m_setup.emulator, m_setup.PCM_RATE, this);
 }
 
 void MIDIplay::resetMIDIDefaults(int offset)
 {
     Synth &synth = *m_synth;
 
-    for(size_t c = offset, n = m_midiChannels.size(); c < n; ++c)
+    for(size_t c = offset, n = m_midiChannels.size; c < n; ++c)
     {
         MIDIchannel &ch = m_midiChannels[c];
-        if(synth.m_musicMode == Synth::MODE_XMIDI)
+
+        if(synth.m_musicMode == Synth::MODE_RSXX)
         {
             ch.def_volume = 127;
             ch.def_bendsense_lsb = 0;
             ch.def_bendsense_msb = 12;
         }
-        else
-        if(synth.m_musicMode == Synth::MODE_RSXX)
+        else if(synth.m_insBankSetup.mt32defaults)
+        {
             ch.def_volume = 127;
+            ch.def_bendsense_lsb = 0;
+            ch.def_bendsense_msb = 12;
+        }
     }
 }
 
@@ -224,7 +270,7 @@ void MIDIplay::TickIterators(double s)
     }
 
     // Resolve "hell of all times" of too short drum notes
-    for(size_t c = 0, n = m_midiChannels.size(); c < n; ++c)
+    for(size_t c = 0, n = m_midiChannels.size; c < n; ++c)
     {
         MIDIchannel &ch = m_midiChannels[c];
         if(ch.extended_note_count == 0)
@@ -254,7 +300,11 @@ void MIDIplay::TickIterators(double s)
 
     updateVibrato(s);
     updateArpeggio(s);
+
 #if !defined(ADLMIDI_AUDIO_TICK_HANDLER)
+#   ifndef ADLMIDI_DISABLE_MIDI_SEQUENCER
+    s *= m_sequencer->getTempoMultiplier(); // Glide will follow the tempo
+#   endif
     updateGlide(s);
 #endif
 }
@@ -262,7 +312,8 @@ void MIDIplay::TickIterators(double s)
 void MIDIplay::realTime_ResetState()
 {
     Synth &synth = *m_synth;
-    for(size_t ch = 0; ch < m_midiChannels.size(); ch++)
+
+    for(size_t ch = 0; ch < m_midiChannels.size; ch++)
     {
         MIDIchannel &chan = m_midiChannels[ch];
         chan.resetAllControllers();
@@ -275,6 +326,7 @@ void MIDIplay::realTime_ResetState()
         noteUpdateAll(uint16_t(ch), Upd_All);
         noteUpdateAll(uint16_t(ch), Upd_Off);
     }
+
     synth.m_masterVolume = MasterVolumeDefault;
 }
 
@@ -282,7 +334,7 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
 {
     Synth &synth = *m_synth;
 
-    if(note >= 128)
+    if(note > 127)
         note = 127;
 
     if((synth.m_musicMode == Synth::MODE_RSXX) && (velocity != 0))
@@ -292,24 +344,29 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
         if(!i.is_end())
         {
             MIDIchannel::NoteInfo &ni = i->value;
-            const int veloffset = ni.ains->midiVelocityOffset;
-            velocity = (uint8_t)std::min(127, std::max(1, (int)velocity + veloffset));
+            const int veloffset = ni.ains ? ni.ains->midiVelocityOffset : 0;
+            velocity = static_cast<uint8_t>(std::min(127, std::max(1, static_cast<int>(velocity) + veloffset)));
             ni.vol = velocity;
-            noteUpdate(channel, i, Upd_Volume);
+            if(ni.ains)
+                noteUpdate(channel, i, Upd_Volume);
             return false;
         }
     }
 
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
-    noteOff(channel, note, velocity != 0);
+
+    // noteOff(channel, note, velocity != 0);
     // On Note on, Keyoff the note first, just in case keyoff
     // was omitted; this fixes Dance of sugar-plum fairy
     // by Microsoft. Now that we've done a Keyoff,
     // check if we still need to do a Keyon.
     // vol=0 and event 8x are both Keyoff-only.
     if(velocity == 0)
+    {
+        noteOff(channel, note, false);
         return false;
+    }
 
     MIDIchannel &midiChan = m_midiChannels[channel];
 
@@ -347,16 +404,22 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
 
     //Set bank bank
     const Synth::Bank *bnk = NULL;
+#ifndef ENABLE_HW_OPL_DOS
     bool caughtMissingBank = false;
+#endif
+
     if((bank & ~static_cast<uint16_t>(Synth::PercussionTag)) > 0)
     {
         Synth::BankMap::iterator b = synth.m_insBanks.find(bank);
         if(b != synth.m_insBanks.end())
             bnk = &b->second;
+
         if(bnk)
             ains = &bnk->ins[midiins];
+#ifndef ENABLE_HW_OPL_DOS
         else
             caughtMissingBank = true;
+#endif
     }
 
     //Or fall back to bank ignoring LSB (GS/XG)
@@ -366,16 +429,22 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
         if(fallback != bank)
         {
             Synth::BankMap::iterator b = synth.m_insBanks.find(fallback);
+#ifndef ENABLE_HW_OPL_DOS
             caughtMissingBank = false;
+#endif
             if(b != synth.m_insBanks.end())
                 bnk = &b->second;
+
             if(bnk)
                 ains = &bnk->ins[midiins];
+#ifndef ENABLE_HW_OPL_DOS
             else
                 caughtMissingBank = true;
+#endif
         }
     }
 
+#ifndef ENABLE_HW_OPL_DOS
     if(caughtMissingBank && hooks.onDebugMessage)
     {
         std::set<size_t> &missing = (isPercussion) ?
@@ -389,6 +458,7 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
                                  channel, text, (bank & ~static_cast<uint16_t>(Synth::PercussionTag)), midiins);
         }
     }
+#endif
 
     //Or fall back to first bank
     if((ains->flags & OplInstMeta::Flag_NoSound) != 0)
@@ -404,22 +474,25 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
     velocity = (uint8_t)std::min(127, std::max(1, (int)velocity + veloffset));
 
     int32_t tone = note;
+
     if(!isPercussion && (bank > 0)) // For non-zero banks
     {
         if(ains->flags & OplInstMeta::Flag_NoSound)
         {
+#ifndef ENABLE_HW_OPL_DOS
             if(hooks.onDebugMessage && caugh_missing_instruments.insert(static_cast<uint8_t>(midiins)).second)
             {
                 hooks.onDebugMessage(hooks.onDebugMessage_userData,
                      "[%i] Caught a blank instrument %i (offset %i) in the MIDI bank %u",
                      channel, m_midiChannels[channel].patch, midiins, bank);
             }
+#endif
             bank = 0;
             midiins = midiChan.patch;
         }
     }
 
-    if(ains->drumTone)
+    if((isPercussion || (ains->flags & OplInstMeta::Flag_FixedTone) != 0) && ains->drumTone)
     {
         if(ains->drumTone >= 128)
             tone = ains->drumTone - 128;
@@ -433,42 +506,42 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
 #ifndef __WATCOMC__
     MIDIchannel::NoteInfo::Phys voices[MIDIchannel::NoteInfo::MaxNumPhysChans] =
     {
-        {0, ains->op[0], false},
-        {0, (!is_2op) ? ains->op[1] : ains->op[0], pseudo_4op}
+        {0, &ains->op[0], false},
+        {0, (!is_2op) ? &ains->op[1] : &ains->op[0], pseudo_4op}
     };
 #else /* Unfortunately, Watcom can't brace-initialize structure that incluses structure fields */
     MIDIchannel::NoteInfo::Phys voices[MIDIchannel::NoteInfo::MaxNumPhysChans];
     voices[0].chip_chan = 0;
-    voices[0].op = ains->op[0];
+    voices[0].op = &ains->op[0];
     voices[0].pseudo4op = false;
     voices[1].chip_chan = 0;
-    voices[1].op = (!is_2op) ? ains->op[1] : ains->op[0];
+    voices[1].op = (!is_2op) ? &ains->op[1] : &ains->op[0];
     voices[1].pseudo4op = pseudo_4op;
 #endif /* __WATCOMC__ */
 
-    if(
-        (synth.m_rhythmMode == 1) &&
-        (
-            ((ains->flags & OplInstMeta::Mask_RhythmMode) != 0) ||
-            (m_cmfPercussionMode && (channel >= 11))
-        )
-    )
-    {
+    bool rm_ains = (ains->flags & OplInstMeta::Mask_RhythmMode) != 0;
+    bool rm_cmf = m_cmfPercussionMode && (channel >= 11);
+
+    if(synth.m_rhythmMode && (rm_ains || rm_cmf))
         voices[1] = voices[0];//i[1] = i[0];
-    }
 
     bool isBlankNote = (ains->flags & OplInstMeta::Flag_NoSound) != 0;
 
+#ifndef ENABLE_HW_OPL_DOS
     if(hooks.onDebugMessage)
     {
         if(isBlankNote && caugh_missing_instruments.insert(static_cast<uint8_t>(midiins)).second)
             hooks.onDebugMessage(hooks.onDebugMessage_userData, "[%i] Playing missing instrument %i", channel, midiins);
     }
+#endif
 
     if(isBlankNote)
     {
         // Don't even try to play the blank instrument! But, insert the dummy note.
-        MIDIchannel::notes_iterator i = midiChan.ensure_find_or_create_activenote(note);
+        if(!midiChan.has_free_active_notes(this, channel))
+            return false; // Overflow!
+
+        MIDIchannel::notes_iterator i = midiChan.ensure_create_activenote(note);
         MIDIchannel::NoteInfo &dummy = i->value;
         dummy.isBlank = true;
         dummy.isOnExtendedLifeTime = false;
@@ -480,26 +553,45 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
         return false;
     }
 
-    // Allocate AdLib channel (the physical sound channel for the note)
-    int32_t adlchannel[MIDIchannel::NoteInfo::MaxNumPhysChans] = { -1, -1 };
+    // Allocate chip channel (the physical sound channel for the note)
+    int32_t chipChannel[MIDIchannel::NoteInfo::MaxNumPhysChans] = { -1, -1 };
 
     for(uint32_t ccount = 0; ccount < MIDIchannel::NoteInfo::MaxNumPhysChans; ++ccount)
     {
+        int32_t c = -1;
+        int32_t bs = -0x7FFFFFFFl;
+
         if(ccount == 1)
         {
             if(voices[0] == voices[1])
                 break; // No secondary channel
-            if(adlchannel[0] == -1)
+            if(chipChannel[0] == -1)
                 break; // No secondary if primary failed
         }
-
-        int32_t c = -1;
-        int32_t bs = -0x7FFFFFFFl;
+        else if(!m_setup.enableAutoArpeggio &&
+                (is_2op || pseudo_4op) &&
+                (ains->flags & OplInstMeta::Mask_RhythmMode) == 0)
+        {
+            if(killSecondVoicesIfOverflow(c))
+            {
+                chipChannel[0] = c;
+                chipChannel[1] = -1;
+                voices[1] = voices[0];
+                break;
+            }
+        }
 
         for(size_t a = 0; a < (size_t)synth.m_numChannels; ++a)
         {
-            if(ccount == 1 && static_cast<int32_t>(a) == adlchannel[0]) continue;
+            if(ccount == 1 && static_cast<int32_t>(a) == chipChannel[0]) continue;
             // ^ Don't use the same channel for primary&secondary
+
+            // Skip chip channels reserved by the user for raw OPL writes.
+            size_t chipIdx = a / NUM_OF_CHANNELS;
+            size_t localCh = a % NUM_OF_CHANNELS;
+
+            if(chipIdx < m_reservedChipChannels.size && ((m_reservedChipChannels[chipIdx] >> localCh) & 1u))
+                continue;
 
             if(is_2op || pseudo_4op)
             {
@@ -508,24 +600,31 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
 
                 if(synth.m_rhythmMode)
                 {
-                    if(m_cmfPercussionMode)
-                    {
-                        expected_mode = channel  < 11 ? OPL3::ChanCat_Regular : (OPL3::ChanCat_Rhythm_Bass + (channel  - 11)); // CMF
-                    }
+                    if(m_cmfPercussionMode) // CMF
+                        expected_mode = channel  < 11 ? OPL3::ChanCat_Regular : (OPL3::ChanCat_Rhythm_Bass + (channel  - 11));
                     else
                     {
-                        expected_mode = OPL3::ChanCat_Regular;
-                        uint32_t rm = (ains->flags & OplInstMeta::Mask_RhythmMode);
-                        if(rm == OplInstMeta::Flag_RM_BassDrum)
+                        switch((ains->flags & OplInstMeta::Mask_RhythmMode))
+                        {
+                        default:
+                            expected_mode = OPL3::ChanCat_Regular;
+                            break;
+                        case OplInstMeta::Flag_RM_BassDrum:
                             expected_mode = OPL3::ChanCat_Rhythm_Bass;
-                        else if(rm == OplInstMeta::Flag_RM_Snare)
+                            break;
+                        case OplInstMeta::Flag_RM_Snare:
                             expected_mode = OPL3::ChanCat_Rhythm_Snare;
-                        else if(rm == OplInstMeta::Flag_RM_TomTom)
+                            break;
+                        case OplInstMeta::Flag_RM_TomTom:
                             expected_mode = OPL3::ChanCat_Rhythm_Tom;
-                        else if(rm == OplInstMeta::Flag_RM_Cymbal)
+                            break;
+                        case OplInstMeta::Flag_RM_Cymbal:
                             expected_mode = OPL3::ChanCat_Rhythm_Cymbal;
-                        else if(rm == OplInstMeta::Flag_RM_HiHat)
+                            break;
+                        case OplInstMeta::Flag_RM_HiHat:
                             expected_mode = OPL3::ChanCat_Rhythm_HiHat;
+                            break;
+                        }
                     }
                 }
 
@@ -543,7 +642,7 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
                 else
                 {
                     // The secondary must be played on a specific channel.
-                    if(a != static_cast<uint32_t>(adlchannel[0]) + 3)
+                    if(a != static_cast<uint32_t>(chipChannel[0]) + 3)
                         continue;
                 }
             }
@@ -566,23 +665,26 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
         }
 
         prepareChipChannelForNewNote(static_cast<size_t>(c), voices[ccount]);
-        adlchannel[ccount] = c;
+        chipChannel[ccount] = c;
     }
 
-    if(adlchannel[0] < 0 && adlchannel[1] < 0)
+    if(chipChannel[0] < 0 && chipChannel[1] < 0)
     {
         // The note could not be played, at all.
         return false;
     }
 
     //if(hooks.onDebugMessage)
-    //    hooks.onDebugMessage(hooks.onDebugMessage_userData, "i1=%d:%d, i2=%d:%d", i[0],adlchannel[0], i[1],adlchannel[1]);
+    //    hooks.onDebugMessage(hooks.onDebugMessage_userData, "i1=%d:%d, i2=%d:%d", i[0],chipChannel[0], i[1],chipChannel[1]);
 
     if(midiChan.softPedal) // Apply Soft Pedal level reducing
         velocity = static_cast<uint8_t>(std::floor(static_cast<float>(velocity) * 0.8f));
 
     // Allocate active note for MIDI channel
-    MIDIchannel::notes_iterator ir = midiChan.ensure_find_or_create_activenote(note);
+    if(!midiChan.has_free_active_notes(this, channel))
+        return false; // Overflow!
+
+    MIDIchannel::notes_iterator ir = midiChan.ensure_create_activenote(note);
     MIDIchannel::NoteInfo &ni = ir->value;
     ni.vol     = velocity;
     ni.vibrato = midiChan.noteAftertouch[note];
@@ -622,18 +724,19 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
 
     for(unsigned ccount = 0; ccount < MIDIchannel::NoteInfo::MaxNumPhysChans; ++ccount)
     {
-        int32_t c = adlchannel[ccount];
+        int32_t c = chipChannel[ccount];
         if(c < 0)
             continue;
-        uint16_t chipChan = static_cast<uint16_t>(adlchannel[ccount]);
-        ni.phys_ensure_find_or_create(chipChan)->assign(voices[ccount]);
+        uint16_t chipChan = static_cast<uint16_t>(chipChannel[ccount]);
+        MIDIchannel::NoteInfo::Phys* p = ni.phys_ensure_find_or_create(chipChan);
+        p->assign(voices[ccount]);
     }
 
     noteUpdate(channel, ir, Upd_All | Upd_Patch);
 
     for(unsigned ccount = 0; ccount < MIDIchannel::NoteInfo::MaxNumPhysChans; ++ccount)
     {
-        int32_t c = adlchannel[ccount];
+        int32_t c = chipChannel[ccount];
         if(c < 0)
             continue;
         m_chipChannels[c].recent_ins = voices[ccount];
@@ -645,14 +748,14 @@ bool MIDIplay::realTime_NoteOn(uint8_t channel, uint8_t note, uint8_t velocity)
 
 void MIDIplay::realTime_NoteOff(uint8_t channel, uint8_t note)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     noteOff(channel, note);
 }
 
 void MIDIplay::realTime_NoteAfterTouch(uint8_t channel, uint8_t note, uint8_t atVal)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     MIDIchannel &chan = m_midiChannels[channel];
     MIDIchannel::notes_iterator i = m_midiChannels[channel].find_activenote(note);
@@ -674,7 +777,7 @@ void MIDIplay::realTime_NoteAfterTouch(uint8_t channel, uint8_t note, uint8_t at
 
 void MIDIplay::realTime_ChannelAfterTouch(uint8_t channel, uint8_t atVal)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].aftertouch = atVal;
 }
@@ -686,7 +789,7 @@ void MIDIplay::realTime_Controller(uint8_t channel, uint8_t type, uint8_t value)
     if(value > 127) // Allowed values 0~127 only
         value = 127;
 
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
 
     switch(type)
@@ -757,7 +860,6 @@ void MIDIplay::realTime_Controller(uint8_t channel, uint8_t type, uint8_t value)
 
     case 10: // Change panning
         m_midiChannels[channel].panning = value;
-
         noteUpdateAll(channel, Upd_Pan);
         break;
 
@@ -792,23 +894,42 @@ void MIDIplay::realTime_Controller(uint8_t channel, uint8_t type, uint8_t value)
         break; // Phaser effect depth. We don't do.
 
     case 98:
-        m_midiChannels[channel].lastlrpn = value;
-        m_midiChannels[channel].nrpn = true;
+        if(synth.m_musicMode != Synth::MODE_CMF)
+        {
+            m_midiChannels[channel].lastlrpn = value;
+            m_midiChannels[channel].nrpn = true;
+        }
         break;
 
     case 99:
-        m_midiChannels[channel].lastmrpn = value;
-        m_midiChannels[channel].nrpn = true;
+        if(synth.m_musicMode == Synth::MODE_CMF)
+        {
+            // CMF (ctrl 0x63) Depth control
+            synth.m_deepVibratoMode = (value & 1) != 0;
+            synth.m_deepTremoloMode = (value & 2) != 0;
+            synth.commitDeepFlags();
+        }
+        else
+        {
+            m_midiChannels[channel].lastmrpn = value;
+            m_midiChannels[channel].nrpn = true;
+        }
         break;
 
     case 100:
-        m_midiChannels[channel].lastlrpn = value;
-        m_midiChannels[channel].nrpn = false;
+        if(synth.m_musicMode != Synth::MODE_CMF)
+        {
+            m_midiChannels[channel].lastlrpn = value;
+            m_midiChannels[channel].nrpn = false;
+        }
         break;
 
     case 101:
-        m_midiChannels[channel].lastmrpn = value;
-        m_midiChannels[channel].nrpn = false;
+        if(synth.m_musicMode != Synth::MODE_CMF)
+        {
+            m_midiChannels[channel].lastmrpn = value;
+            m_midiChannels[channel].nrpn = false;
+        }
         break;
 
     case 113:
@@ -822,10 +943,10 @@ void MIDIplay::realTime_Controller(uint8_t channel, uint8_t type, uint8_t value)
         setRPN(channel, value, false);
         break;
 
-    case 103:
+    case 103: // CMF (ctrl 0x67) rhythm mode
         if(synth.m_musicMode == Synth::MODE_CMF)
             m_cmfPercussionMode = (value != 0);
-        break; // CMF (ctrl 0x67) rhythm mode
+        break;
 
     default:
         break;
@@ -835,14 +956,14 @@ void MIDIplay::realTime_Controller(uint8_t channel, uint8_t type, uint8_t value)
 
 void MIDIplay::realTime_PatchChange(uint8_t channel, uint8_t patch)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].patch = patch;
 }
 
 void MIDIplay::realTime_PitchBend(uint8_t channel, uint16_t pitch)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].bend = int(pitch) - 8192;
     noteUpdateAll(channel, Upd_Pitch);
@@ -850,7 +971,7 @@ void MIDIplay::realTime_PitchBend(uint8_t channel, uint16_t pitch)
 
 void MIDIplay::realTime_PitchBend(uint8_t channel, uint8_t msb, uint8_t lsb)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].bend = int(lsb) + int(msb) * 128 - 8192;
     noteUpdateAll(channel, Upd_Pitch);
@@ -858,21 +979,21 @@ void MIDIplay::realTime_PitchBend(uint8_t channel, uint8_t msb, uint8_t lsb)
 
 void MIDIplay::realTime_BankChangeLSB(uint8_t channel, uint8_t lsb)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].bank_lsb = lsb;
 }
 
 void MIDIplay::realTime_BankChangeMSB(uint8_t channel, uint8_t msb)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].bank_msb = msb;
 }
 
 void MIDIplay::realTime_BankChange(uint8_t channel, uint16_t bank)
 {
-    if(static_cast<size_t>(channel) > m_midiChannels.size())
+    if(static_cast<size_t>(channel) > m_midiChannels.size)
         channel = channel % 16;
     m_midiChannels[channel].bank_lsb = uint8_t(bank & 0xFF);
     m_midiChannels[channel].bank_msb = uint8_t((bank >> 8) & 0xFF);
@@ -944,7 +1065,7 @@ bool MIDIplay::doUniversalSysEx(unsigned dev, bool realtime, const uint8_t *data
                 (((unsigned)data[1] & 0x7F) << 7);
             if(m_synth.get())
                 m_synth->m_masterVolume = static_cast<uint8_t>(volume >> 7);
-            for(size_t ch = 0; ch < m_midiChannels.size(); ch++)
+            for(size_t ch = 0; ch < m_midiChannels.size; ch++)
                 noteUpdateAll(uint16_t(ch), Upd_Volume);
             return true;
     }
@@ -1035,7 +1156,7 @@ bool MIDIplay::doRolandSysEx(unsigned dev, const uint8_t *data, size_t size)
     {
         if(size != 1 || (dev & 0xF0) != 0x10)
             break;
-        if(m_midiChannels.size() < 16)
+        if(m_midiChannels.size < 16)
             break;
         unsigned value = data[0] & 0x7F;
         const uint8_t channels_map[16] =
@@ -1107,25 +1228,65 @@ void MIDIplay::realTime_panic()
 
 void MIDIplay::realTime_deviceSwitch(size_t track, const char *data, size_t length)
 {
-    const std::string indata(data, length);
-    m_currentMidiDevice[track] = chooseDevice(indata);
+    if(track >= m_currentMidiDeviceMax)
+        return; // Do nothing
+
+    m_currentMidiDevice[track] = chooseDevice(data, length);
 }
 
 size_t MIDIplay::realTime_currentDevice(size_t track)
 {
-    if(m_currentMidiDevice.empty())
+    if(track >= m_currentMidiDeviceMax)
         return 0;
+
     return m_currentMidiDevice[track];
 }
 
-void MIDIplay::realTime_rawOPL(uint8_t reg, uint8_t value)
+void MIDIplay::realTime_rawOPL2(uint8_t reg, uint8_t value)
 {
     Synth &synth = *m_synth;
+
     if((reg & 0xF0) == 0xC0)
         value |= 0x30;
+
     //std::printf("OPL poke %02X, %02X\n", reg, value);
     //std::fflush(stdout);
     synth.writeReg(0, reg, value);
+}
+
+int MIDIplay::realTime_rawOPL3_Chip(size_t chipId, uint16_t reg, uint8_t value)
+{
+    Synth &synth = *m_synth;
+
+    if(chipId >= synth.m_numChips)
+        return 0;
+
+    // No 0xC0 |= 0x30 fixup here: the caller is assumed to be OPL3-aware and
+    // is driving panning / connection register bits explicitly.
+    synth.writeReg(chipId, reg, value);
+    return 1;
+}
+
+int MIDIplay::reserveChipChannels(size_t chipId, uint32_t channelMask)
+{
+    Synth &synth = *m_synth;
+
+    if(chipId >= synth.m_numChips)
+        return 0;
+
+    if(m_reservedChipChannels.size < synth.m_numChips)
+        m_reservedChipChannels.resize_fill(synth.m_numChips, 0u);
+
+    m_reservedChipChannels[chipId] = channelMask;
+    return 1;
+}
+
+uint32_t MIDIplay::getReservedChipChannels(size_t chipId) const
+{
+    if(chipId >= m_reservedChipChannels.size)
+        return 0u;
+
+    return m_reservedChipChannels[chipId];
 }
 
 #if defined(ADLMIDI_AUDIO_TICK_HANDLER)
@@ -1147,6 +1308,130 @@ void MIDIplay::AudioTick(uint32_t chipId, uint32_t rate)
 }
 #endif
 
+void MIDIplay::noteUpdPatch(const AdlChannel::Location &loc, const MIDIchannel::NoteInfo::Phys &ins, const OplInstMeta *ains)
+{
+    m_synth->setPatch(ins.chip_chan, ins.op);
+
+    AdlChannel::users_iterator i = m_chipChannels[ins.chip_chan].find_or_create_user(loc);
+    if(!i.is_end())    // inserts if necessary
+    {
+        AdlChannel::LocationData &d = i->value;
+        d.sustained = AdlChannel::LocationData::Sustain_None;
+        d.vibdelay_us = 0;
+        d.fixed_sustain = (ains->soundKeyOnMs == static_cast<uint16_t>(OPLNoteOnMaxTime));
+        d.kon_time_until_neglible_us = 1000 * ains->soundKeyOnMs;
+        d.ins       = ins;
+    }
+}
+
+void MIDIplay::noteUpdOff(size_t midCh,
+                          MIDIchannel::NoteInfo &info,
+                          const AdlChannel::Location &loc,
+                          const MIDIchannel::NoteInfo::Phys &ins,
+                          bool mute)
+{
+    uint16_t c = ins.chip_chan;
+
+    if(!m_midiChannels[midCh].sustain)
+    {
+        AdlChannel::users_iterator k = m_chipChannels[ins.chip_chan].find_user(loc);
+        bool do_erase_user = (!k.is_end() && ((k->value.sustained & AdlChannel::LocationData::Sustain_Sostenuto) == 0));
+
+        if(do_erase_user)
+            m_chipChannels[c].users.erase(k);
+
+        if(hooks.onNote)
+            hooks.onNote(hooks.onNote_userData, ins.chip_chan, info.noteTone, info.midiins, 0, 0.0);
+
+        if(do_erase_user && m_chipChannels[ins.chip_chan].users.empty())
+        {
+            m_synth->noteOff(ins.chip_chan);
+
+            if(mute) // Mute the note
+            {
+                m_synth->touchNote(c, 0, 0, 0);
+                m_chipChannels[c].koff_time_until_neglible_us = 0;
+            }
+            else
+            {
+                m_chipChannels[c].koff_time_until_neglible_us = 1000 * int64_t(info.ains->soundKeyOffMs);
+            }
+        }
+    }
+    else
+    {
+        // Sustain: Forget about the note, but don't key it off.
+        //          Also will avoid overwriting it very soon.
+        AdlChannel::users_iterator d = m_chipChannels[c].find_or_create_user(loc);
+        if(!d.is_end())
+            d->value.sustained |= AdlChannel::LocationData::Sustain_Pedal; // note: not erased!
+
+        if(hooks.onNote)
+            hooks.onNote(hooks.onNote_userData, c, info.noteTone, info.midiins, -1, 0.0);
+    }
+
+    info.phys_erase_at(&ins);  // decrements channel count
+}
+
+void MIDIplay::noteUpdVolume(size_t midCh, MIDIchannel::NoteInfo &info, const MIDIchannel::NoteInfo::Phys &ins)
+{
+    const MIDIchannel &ch = m_midiChannels[midCh];
+    bool is_percussion = (midCh == 9) || ch.is_xg_percussion;
+    uint_fast32_t brightness = ch.brightness;
+
+    if(!m_setup.fullRangeBrightnessCC74)
+    {
+        // Simulate post-High-Pass filter result which affects sounding by half level only
+        if(brightness >= 64)
+            brightness = 127;
+        else
+            brightness *= 2;
+    }
+
+    m_synth->touchNote(ins.chip_chan, info.vol, ch.volume, ch.expression, brightness, is_percussion);
+
+    /* DEBUG ONLY!!!
+    static uint32_t max = 0;
+
+    if(volume == 0)
+        max = 0;
+
+    if(volume > max)
+        max = volume;
+
+    printf("%d\n", max);
+    fflush(stdout);
+    */
+}
+
+void MIDIplay::noteUpdFreq(size_t midCh, const AdlChannel::Location &loc, MIDIchannel::NoteInfo &info, const MIDIchannel::NoteInfo::Phys &ins)
+{
+    AdlChannel::users_iterator d = m_chipChannels[ins.chip_chan].find_user(loc);
+
+    // Don't bend a sustained note
+    if(d.is_end() || (d->value.sustained == AdlChannel::LocationData::Sustain_None))
+    {
+        MIDIchannel &chan = m_midiChannels[midCh];
+        double midibend = chan.bend * chan.bendsense;
+        double bend = midibend + ins.op->noteOffset;
+        double phase = 0.0;
+        uint8_t vibrato = std::max(chan.vibrato, chan.aftertouch);
+
+        vibrato = std::max(vibrato, info.vibrato);
+
+        if((info.ains->flags & OplInstMeta::Flag_Pseudo4op) && ins.pseudo4op)
+            phase = info.ains->voice2_fine_tune;
+
+        if(vibrato && (d.is_end() || d->value.vibdelay_us >= chan.vibdelay_us))
+            bend += static_cast<double>(vibrato) * chan.vibdepth * std::sin(chan.vibpos);
+
+        m_synth->noteOn(ins.chip_chan, info.chip_channels[1].chip_chan, info.currentTone + bend + phase);
+
+        if(hooks.onNote)
+            hooks.onNote(hooks.onNote_userData, ins.chip_chan, info.noteTone, info.midiins, info.vol, midibend);
+    }
+}
+
 void MIDIplay::noteUpdate(size_t midCh,
                           MIDIplay::MIDIchannel::notes_iterator i,
                           unsigned props_mask,
@@ -1154,11 +1439,6 @@ void MIDIplay::noteUpdate(size_t midCh,
 {
     Synth &synth = *m_synth;
     MIDIchannel::NoteInfo &info = i->value;
-    const int16_t noteTone    = info.noteTone;
-    const double currentTone    = info.currentTone;
-    const uint8_t vol     = info.vol;
-    const int midiins     = static_cast<int>(info.midiins);
-    const OplInstMeta &ains = *info.ains;
     AdlChannel::Location my_loc;
     my_loc.MidCh = static_cast<uint16_t>(midCh);
     my_loc.note  = info.note;
@@ -1170,148 +1450,48 @@ void MIDIplay::noteUpdate(size_t midCh,
         return;
     }
 
-    for(unsigned ccount = 0, ctotal = info.chip_channels_count; ccount < ctotal; ccount++)
+    if(info.chip_channels_count > 1 && !info.chip_channels[1].pseudo4op)
     {
-        const MIDIchannel::NoteInfo::Phys &ins = info.chip_channels[ccount];
-        uint16_t c   = ins.chip_chan;
-
-        if(select_adlchn >= 0 && c != select_adlchn) continue;
-
-        if(props_mask & Upd_Patch)
+        for(unsigned ccount = 0, ctotal = info.chip_channels_count; ccount < ctotal; ccount++)
         {
-            synth.setPatch(c, ins.op);
-            AdlChannel::users_iterator i = m_chipChannels[c].find_or_create_user(my_loc);
-            if(!i.is_end())    // inserts if necessary
-            {
-                AdlChannel::LocationData &d = i->value;
-                d.sustained = AdlChannel::LocationData::Sustain_None;
-                d.vibdelay_us = 0;
-                d.fixed_sustain = (ains.soundKeyOnMs == static_cast<uint16_t>(OPLNoteOnMaxTime));
-                d.kon_time_until_neglible_us = 1000 * ains.soundKeyOnMs;
-                d.ins       = ins;
-            }
+            const MIDIchannel::NoteInfo::Phys &ins = info.chip_channels[ccount];
+            uint16_t c   = ins.chip_chan;
+
+            if(select_adlchn >= 0 && c != select_adlchn)
+                continue;
+
+            if(props_mask & Upd_Patch)
+                noteUpdPatch(my_loc, ins, info.ains);
         }
+
+        props_mask &= ~Upd_Patch; // Already updated!
     }
 
     for(unsigned ccount = 0; ccount < info.chip_channels_count; ccount++)
     {
         const MIDIchannel::NoteInfo::Phys &ins = info.chip_channels[ccount];
-        uint16_t c          = ins.chip_chan;
-        uint16_t c_secondary    = info.chip_channels[1].chip_chan;
 
-        if(select_adlchn >= 0 && c != select_adlchn)
+        if(select_adlchn >= 0 && ins.chip_chan != select_adlchn)
             continue;
+
+        if(props_mask & Upd_Patch)
+            noteUpdPatch(my_loc, ins, info.ains);
 
         if(props_mask & Upd_Off) // note off
         {
-            if(!m_midiChannels[midCh].sustain)
-            {
-                AdlChannel::users_iterator k = m_chipChannels[c].find_user(my_loc);
-                bool do_erase_user = (!k.is_end() && ((k->value.sustained & AdlChannel::LocationData::Sustain_Sostenuto) == 0));
-                if(do_erase_user)
-                    m_chipChannels[c].users.erase(k);
-
-                if(hooks.onNote)
-                    hooks.onNote(hooks.onNote_userData, c, noteTone, midiins, 0, 0.0);
-
-                if(do_erase_user && m_chipChannels[c].users.empty())
-                {
-                    synth.noteOff(c);
-                    if(props_mask & Upd_Mute) // Mute the note
-                    {
-                        synth.touchNote(c, 0, 0, 0);
-                        m_chipChannels[c].koff_time_until_neglible_us = 0;
-                    }
-                    else
-                    {
-                        m_chipChannels[c].koff_time_until_neglible_us = 1000 * int64_t(ains.soundKeyOffMs);
-                    }
-                }
-            }
-            else
-            {
-                // Sustain: Forget about the note, but don't key it off.
-                //          Also will avoid overwriting it very soon.
-                AdlChannel::users_iterator d = m_chipChannels[c].find_or_create_user(my_loc);
-                if(!d.is_end())
-                    d->value.sustained |= AdlChannel::LocationData::Sustain_Pedal; // note: not erased!
-                if(hooks.onNote)
-                    hooks.onNote(hooks.onNote_userData, c, noteTone, midiins, -1, 0.0);
-            }
-
-            info.phys_erase_at(&ins);  // decrements channel count
+            noteUpdOff(midCh, info, my_loc, ins, props_mask & Upd_Mute);
             --ccount;  // adjusts index accordingly
             continue;
         }
 
         if(props_mask & Upd_Pan)
-            synth.setPan(c, m_midiChannels[midCh].panning);
+            synth.setPan(ins.chip_chan, m_midiChannels[midCh].panning);
 
         if(props_mask & Upd_Volume)
-        {
-            const MIDIchannel &ch = m_midiChannels[midCh];
-            bool is_percussion = (midCh == 9) || ch.is_xg_percussion;
-            uint_fast32_t brightness = ch.brightness;
-
-            if(!m_setup.fullRangeBrightnessCC74)
-            {
-                // Simulate post-High-Pass filter result which affects sounding by half level only
-                if(brightness >= 64)
-                    brightness = 127;
-                else
-                    brightness *= 2;
-            }
-
-            synth.touchNote(c,
-                            vol,
-                            ch.volume,
-                            ch.expression,
-                            brightness,
-                            is_percussion);
-
-            /* DEBUG ONLY!!!
-            static uint32_t max = 0;
-
-            if(volume == 0)
-                max = 0;
-
-            if(volume > max)
-                max = volume;
-
-            printf("%d\n", max);
-            fflush(stdout);
-            */
-        }
+            noteUpdVolume(midCh, info, ins);
 
         if(props_mask & Upd_Pitch)
-        {
-            AdlChannel::users_iterator d = m_chipChannels[c].find_user(my_loc);
-
-            // Don't bend a sustained note
-            if(d.is_end() || (d->value.sustained == AdlChannel::LocationData::Sustain_None))
-            {
-                MIDIchannel &chan = m_midiChannels[midCh];
-                double midibend = chan.bend * chan.bendsense;
-                double bend = midibend + ins.op.noteOffset;
-                double phase = 0.0;
-                uint8_t vibrato = std::max(chan.vibrato, chan.aftertouch);
-
-                vibrato = std::max(vibrato, info.vibrato);
-
-                if((ains.flags & OplInstMeta::Flag_Pseudo4op) && ins.pseudo4op)
-                {
-                    phase = ains.voice2_fine_tune;
-                }
-
-                if(vibrato && (d.is_end() || d->value.vibdelay_us >= chan.vibdelay_us))
-                    bend += static_cast<double>(vibrato) * chan.vibdepth * std::sin(chan.vibpos);
-
-                synth.noteOn(c, c_secondary, currentTone + bend + phase);
-
-                if(hooks.onNote)
-                    hooks.onNote(hooks.onNote_userData, c, noteTone, midiins, vol, midibend);
-            }
-        }
+            noteUpdFreq(midCh, my_loc, info, ins);
     }
 
     if(info.chip_channels_count == 0)
@@ -1323,8 +1503,7 @@ void MIDIplay::noteUpdate(size_t midCh,
 
 void MIDIplay::noteUpdateAll(size_t midCh, unsigned props_mask)
 {
-    for(MIDIchannel::notes_iterator
-        i = m_midiChannels[midCh].activenotes.begin(); !i.is_end();)
+    for(MIDIchannel::notes_iterator i = m_midiChannels[midCh].activenotes.begin(); !i.is_end();)
     {
         MIDIchannel::notes_iterator j(i++);
         noteUpdate(midCh, j, props_mask);
@@ -1347,6 +1526,36 @@ int64_t MIDIplay::calculateChipChannelGoodness(size_t c, const MIDIchannel::Note
     const AdlChannel &chan = m_chipChannels[c];
     int64_t koff_ms = chan.koff_time_until_neglible_us / 1000;
     int64_t s = -koff_ms;
+    ADLMIDI_ChannelAlloc allocType = synth.m_channelAlloc;
+
+    if(allocType == ADLMIDI_ChanAlloc_AUTO)
+    {
+        switch(synth.m_musicMode)
+        {
+        case Synth::MODE_CMF:
+            allocType = ADLMIDI_ChanAlloc_SameInst;
+            break;
+
+        default:
+            switch(synth.m_volumeScale)
+            {
+            case Synth::VOLUME_HMI:
+            case Synth::VOLUME_HMI_OLD:
+                allocType = ADLMIDI_ChanAlloc_AnyReleased; // HMI doesn't care about the same instrument
+                break;
+
+            case Synth::VOLUME_MS_ADLIB:
+            case Synth::VOLUME_IMF_CREATOR:
+                allocType = ADLMIDI_ChanAlloc_SameInst;
+                break;
+
+            default:
+                allocType = ADLMIDI_ChanAlloc_OffDelay;
+                break;
+            }
+            break;
+        }
+    }
 
     // Rate channel with a releasing note
     if(s < 0 && chan.users.empty())
@@ -1355,19 +1564,22 @@ int64_t MIDIplay::calculateChipChannelGoodness(size_t c, const MIDIchannel::Note
         s -= 40000;
 
         // If it's same instrument, better chance to get it when no free channels
-        if(synth.m_musicMode == Synth::MODE_CMF)
+        switch(allocType)
         {
+        case ADLMIDI_ChanAlloc_SameInst:
             if(isSame)
                 s = 0; // Re-use releasing channel with the same instrument
-        }
-        else if(synth.m_volumeScale == Synth::VOLUME_HMI)
-        {
-            s = 0; // HMI doesn't care about the same instrument
-        }
-        else
-        {
+            break;
+
+        case ADLMIDI_ChanAlloc_AnyReleased:
+            s = 0; // Re-use any releasing channel
+            break;
+
+        default:
+        case ADLMIDI_ChanAlloc_OffDelay:
             if(isSame)
                 s =  -koff_ms; // Wait until releasing sound will complete
+            break;
         }
 
         return s;
@@ -1379,11 +1591,12 @@ int64_t MIDIplay::calculateChipChannelGoodness(size_t c, const MIDIchannel::Note
         const AdlChannel::LocationData &jd = j->value;
 
         int64_t kon_ms = jd.kon_time_until_neglible_us / 1000;
-        s -= (jd.sustained == AdlChannel::LocationData::Sustain_None) ?
-            (4000000 + kon_ms) : (500000 + (kon_ms / 2));
 
-        MIDIchannel::notes_iterator
-        k = const_cast<MIDIchannel &>(m_midiChannels[jd.loc.MidCh]).find_activenote(jd.loc.note);
+        s -= (jd.sustained == AdlChannel::LocationData::Sustain_None) ?
+                 (4000000 + kon_ms) :
+                 (500000 + (kon_ms / 2));
+
+        MIDIchannel::notes_iterator k = const_cast<MIDIchannel &>(m_midiChannels[jd.loc.MidCh]).find_activenote(jd.loc.note);
 
         if(!k.is_end())
         {
@@ -1394,8 +1607,7 @@ int64_t MIDIplay::calculateChipChannelGoodness(size_t c, const MIDIchannel::Note
             {
                 s += 300;
                 // Arpeggio candidate = even better
-                if(jd.vibdelay_us < 70000
-                   || jd.kon_time_until_neglible_us > 20000000)
+                if((jd.vibdelay_us < 70000) || (jd.kon_time_until_neglible_us > 20000000))
                     s += 10;
             }
 
@@ -1418,17 +1630,25 @@ int64_t MIDIplay::calculateChipChannelGoodness(size_t c, const MIDIchannel::Note
 
         for(size_t c2 = 0; c2 < static_cast<size_t>(synth.m_numChannels); ++c2)
         {
-            if(c2 == c) continue;
+            if(c2 == c)
+                continue;
 
-            if(synth.m_channelCategory[c2]
-               != synth.m_channelCategory[c]) continue;
+            if(synth.m_channelCategory[c2] != synth.m_channelCategory[c])
+                continue;
 
             for(AdlChannel::const_users_iterator m = m_chipChannels[c2].users.begin(); !m.is_end(); ++m)
             {
                 const AdlChannel::LocationData &md = m->value;
-                if(md.sustained != AdlChannel::LocationData::Sustain_None) continue;
-                if(md.vibdelay_us >= 200000) continue;
-                if(md.ins != jd.ins) continue;
+
+                if(md.sustained != AdlChannel::LocationData::Sustain_None)
+                    continue;
+
+                if(md.vibdelay_us >= 200000)
+                    continue;
+
+                if(md.ins != jd.ins)
+                    continue;
+
                 n_evacuation_stations += 1;
             }
         }
@@ -1439,12 +1659,85 @@ int64_t MIDIplay::calculateChipChannelGoodness(size_t c, const MIDIchannel::Note
     return s;
 }
 
+bool MIDIplay::killSecondVoicesIfOverflow(int32_t &new_chan)
+{
+    Synth &synth = *m_synth;
+    bool ret = false;
+
+    int free2op = 0;
+    int32_t volume = -1;
+
+    for(size_t a = 0; a < (size_t)synth.m_numChannels; ++a)
+    {
+        if(synth.m_channelCategory[a] != OPL3::ChanCat_Regular)
+            continue;
+
+        AdlChannel &chan = m_chipChannels[a];
+
+        if(chan.users.empty())
+        {
+            ++free2op;
+            break; // No reason to loop more
+        }
+        else if(chan.recent_ins.pseudo4op)
+        {
+            AdlChannel::users_iterator j = &chan.users.front();
+            AdlChannel::LocationData &jd = j->value;
+            MIDIchannel &mc = m_midiChannels[jd.loc.MidCh];
+            MIDIchannel::notes_iterator nc = mc.find_activenote(jd.loc.note);
+            int32_t total = mc.volume + mc.expression;
+
+            if(!nc.is_end())
+                total += nc->value.vol;
+
+            // Quitest tones has highest priority to be stolen
+            if(volume < 0 || total < volume)
+            {
+                volume = total;
+                new_chan = a;
+            }
+        }
+    }
+
+    if(!free2op && new_chan >= 0)
+    {
+        AdlChannel::users_iterator j = &m_chipChannels[new_chan].users.front();
+        AdlChannel::LocationData &jd = j->value;
+
+        m_midiChannels[jd.loc.MidCh].clear_all_phys_users(new_chan);
+        m_chipChannels[new_chan].users.erase(j);
+        assert(m_chipChannels[new_chan].users.empty()); // No users should remain!
+        synth.noteOff(new_chan);
+        ret = true;
+    }
+
+    return ret;
+}
 
 void MIDIplay::prepareChipChannelForNewNote(size_t c, const MIDIchannel::NoteInfo::Phys &ins)
 {
     if(m_chipChannels[c].users.empty()) return; // Nothing to do
 
     Synth &synth = *m_synth;
+
+    if(!m_setup.enableAutoArpeggio)
+    {
+        // Kill all notes on this channel with no mercy
+        for(AdlChannel::users_iterator jnext = m_chipChannels[c].users.begin(); !jnext.is_end();)
+        {
+            AdlChannel::users_iterator j = jnext;
+            AdlChannel::LocationData &jd = j->value;
+            ++jnext;
+
+            m_midiChannels[jd.loc.MidCh].clear_all_phys_users(c);
+            m_chipChannels[c].users.erase(j);
+        }
+
+        synth.noteOff(c);
+        assert(m_chipChannels[c].users.empty()); // No users should remain!
+
+        return;
+    }
 
     //bool doing_arpeggio = false;
     for(AdlChannel::users_iterator jnext = m_chipChannels[c].users.begin(); !jnext.is_end();)
@@ -1457,13 +1750,10 @@ void MIDIplay::prepareChipChannelForNewNote(size_t c, const MIDIchannel::NoteInf
         {
             // Collision: Kill old note,
             // UNLESS we're going to do arpeggio
-            MIDIchannel::notes_iterator i
-            (m_midiChannels[jd.loc.MidCh].ensure_find_activenote(jd.loc.note));
+            MIDIchannel::notes_iterator i (m_midiChannels[jd.loc.MidCh].ensure_find_activenote(jd.loc.note));
 
             // Check if we can do arpeggio.
-            if((jd.vibdelay_us < 70000
-                || jd.kon_time_until_neglible_us > 20000000)
-               && jd.ins == ins)
+            if(((jd.vibdelay_us < 70000) || (jd.kon_time_until_neglible_us > 20000000)) && jd.ins == ins)
             {
                 // Do arpeggio together with this note.
                 //doing_arpeggio = true;
@@ -1504,13 +1794,12 @@ void MIDIplay::killOrEvacuate(size_t from_channel,
     {
         uint16_t cs = static_cast<uint16_t>(c);
 
-        if(!m_setup.enableAutoArpeggio)
-            break; // Arpeggio disabled completely
-
         if(c >= maxChannels)
             break;
+
         if(c == from_channel)
             continue;
+
         if(synth.m_channelCategory[c] != synth.m_channelCategory[from_channel])
             continue;
 
@@ -1528,8 +1817,10 @@ void MIDIplay::killOrEvacuate(size_t from_channel,
 
             if(mv.vibdelay_us >= 200000
                && mv.kon_time_until_neglible_us < 10000000) continue;
+
             if(mv.ins != jd.ins)
                 continue;
+
             if(hooks.onNote)
             {
                 hooks.onNote(hooks.onNote_userData,
@@ -1544,8 +1835,17 @@ void MIDIplay::killOrEvacuate(size_t from_channel,
             }
 
             info.phys_erase(static_cast<uint16_t>(from_channel));
-            info.phys_ensure_find_or_create(cs)->assign(jd.ins);
+
+            MIDIchannel::NoteInfo::Phys* ps = info.phys_find_or_create(cs);
+            if(!ps) // Overflow
+                continue;
+
+            ps->assign(jd.ins);
             m_chipChannels[cs].users.push_back(jd);
+#ifndef NDEBUG
+            if(!m_setup.enableAutoArpeggio)
+                assert(m_chipChannels[cs].users.size() <= 1);
+#endif
             m_chipChannels[from_channel].users.erase(j);
             return;
         }
@@ -1560,10 +1860,10 @@ void MIDIplay::killOrEvacuate(size_t from_channel,
 
 void MIDIplay::panic()
 {
-    for(uint8_t chan = 0; chan < m_midiChannels.size(); chan++)
+    for(uint8_t chan = 0; chan < m_midiChannels.size; chan++)
     {
         for(uint8_t note = 0; note < 128; note++)
-            realTime_NoteOff(chan, note);
+            noteOff(chan, note, true);
     }
 }
 
@@ -1589,13 +1889,14 @@ void MIDIplay::killSustainingNotes(int32_t midCh, int32_t this_adlchn, uint32_t 
             AdlChannel::LocationData &jd = j->value;
             ++jnext;
 
-            if((midCh < 0 || jd.loc.MidCh == midCh)
-                && ((jd.sustained & sustain_type) != 0))
+            if((midCh < 0 || jd.loc.MidCh == midCh) && ((jd.sustained & sustain_type) != 0))
             {
                 int midiins = '?';
                 if(hooks.onNote)
                     hooks.onNote(hooks.onNote_userData, (int)c, jd.loc.note, midiins, 0, 0.0);
+
                 jd.sustained &= ~sustain_type;
+
                 if(jd.sustained == AdlChannel::LocationData::Sustain_None)
                     m_chipChannels[c].users.erase(j);//Remove only when note is clean from any holders
             }
@@ -1611,6 +1912,7 @@ void MIDIplay::markSostenutoNotes(int32_t midCh)
 {
     Synth &synth = *m_synth;
     uint32_t first = 0, last = synth.m_numChannels;
+
     for(uint32_t c = first; c < last; ++c)
     {
         if(m_chipChannels[c].users.empty())
@@ -1621,6 +1923,7 @@ void MIDIplay::markSostenutoNotes(int32_t midCh)
             AdlChannel::users_iterator j = jnext;
             AdlChannel::LocationData &jd = j->value;
             ++jnext;
+
             if((jd.loc.MidCh == midCh) && (jd.sustained == AdlChannel::LocationData::Sustain_None))
                 jd.sustained |= AdlChannel::LocationData::Sustain_Sostenuto;
         }
@@ -1635,11 +1938,11 @@ void MIDIplay::setRPN(size_t midCh, unsigned value, bool MSB)
     switch(addr + nrpn * 0x10000 + MSB * 0x20000)
     {
     case 0x0000 + 0*0x10000 + 1*0x20000: // Pitch-bender sensitivity
-        m_midiChannels[midCh].bendsense_msb = value;
+        m_midiChannels[midCh].bendsense_msb = static_cast<int>(value);
         m_midiChannels[midCh].updateBendSensitivity();
         break;
     case 0x0000 + 0*0x10000 + 0*0x20000: // Pitch-bender sensitivity LSB
-        m_midiChannels[midCh].bendsense_lsb = value;
+        m_midiChannels[midCh].bendsense_lsb = static_cast<int>(value);
         m_midiChannels[midCh].updateBendSensitivity();
         break;
     case 0x0108 + 1*0x10000 + 1*0x20000:
@@ -1673,8 +1976,10 @@ void MIDIplay::updatePortamento(size_t midCh)
 {
     double rate = HUGE_VAL;
     uint16_t midival = m_midiChannels[midCh].portamento;
+
     if(m_midiChannels[midCh].portamentoEnable && midival > 0)
         rate = 350.0 * std::pow(2.0, -0.062 * (1.0 / 128) * midival);
+
     m_midiChannels[midCh].portamentoRate = rate;
 }
 
@@ -1697,7 +2002,7 @@ void MIDIplay::noteOff(size_t midCh, uint8_t note, bool forceNow)
 
 void MIDIplay::updateVibrato(double amount)
 {
-    for(size_t a = 0, b = m_midiChannels.size(); a < b; ++a)
+    for(size_t a = 0, b = m_midiChannels.size; a < b; ++a)
     {
         if(m_midiChannels[a].hasVibrato() && !m_midiChannels[a].activenotes.empty())
         {
@@ -1709,16 +2014,35 @@ void MIDIplay::updateVibrato(double amount)
     }
 }
 
-size_t MIDIplay::chooseDevice(const std::string &name)
+size_t MIDIplay::chooseDevice(const char *name, size_t len)
 {
-    std::map<std::string, size_t>::iterator i = m_midiDevices.find(name);
+    size_t i = 0;
+    size_t cmpSize = len < 100 ? len : 100;
+    bool found = false;
 
-    if(i != m_midiDevices.end())
-        return i->second;
+    for( ; i < m_midiDevicesSize && i < m_midiDevicesUsed; ++i)
+    {
+        if(std::memcmp(m_midiDevices[i].name, name, cmpSize) == 0)
+        {
+            found = true;
+            break; // found!
+        }
+    }
 
-    size_t n = m_midiDevices.size() * 16;
-    m_midiDevices.insert(std::make_pair(name, n));
-    m_midiChannels.resize(n + 16);
+    if(found)
+        return m_midiDevices[i].track;
+
+    if(i >= m_midiDevicesSize)
+        return 0; // Overflow, just fall back to zero
+
+    size_t j = m_midiDevicesUsed++;
+    size_t n = j * 16;
+
+    std::memcpy(m_midiDevices[j].name, name, cmpSize);
+    m_midiDevices[j].track = n;
+
+    m_midiChannels.expand(n + 16);
+
     resetMIDIDefaults(static_cast<int>(n));
     return n;
 }
@@ -1807,11 +2131,12 @@ retry_arpeggio:
 
 void MIDIplay::updateGlide(double amount)
 {
-    size_t num_channels = m_midiChannels.size();
+    size_t num_channels = m_midiChannels.size;
 
     for(size_t channel = 0; channel < num_channels; ++channel)
     {
         MIDIchannel &midiChan = m_midiChannels[channel];
+
         if(midiChan.gliding_note_count == 0)
             continue;
 
@@ -1829,7 +2154,7 @@ void MIDIplay::updateGlide(double amount)
             bool glideFinished = !(directionUp ? (currentTone < finalTone) : (currentTone > finalTone));
             currentTone = glideFinished ? finalTone : currentTone;
 
-            if(currentTone != previousTone)
+            if(int64_t(currentTone * 1000000.0) != int64_t(previousTone * 1000000.0))
             {
                 info.currentTone = currentTone;
                 noteUpdate(static_cast<uint16_t>(channel), it, Upd_Pitch);
@@ -1846,48 +2171,54 @@ void MIDIplay::describeChannels(char *str, char *attr, size_t size)
     Synth &synth = *m_synth;
     uint32_t numChannels = synth.m_numChannels;
 
-    uint32_t index = 0;
-    while(index < numChannels && index < size - 1)
+    uint32_t index = 0, index_out = 0;
+
+    while(index < numChannels && index_out < size - 1)
     {
         const AdlChannel &adlChannel = m_chipChannels[index];
 
         AdlChannel::const_users_iterator loc = adlChannel.users.begin();
         AdlChannel::const_users_iterator locnext(loc);
-        if(!loc.is_end()) ++locnext;
+
+        if(!loc.is_end())
+            ++locnext;
+
+        if(synth.m_channelCategory[index] == Synth::ChanCat_None)
+        {
+            ++index; // Skip OPL2-absent channels
+            continue;
+        }
 
         if(loc.is_end())  // off
-        {
-            str[index] = '-';
-        }
+            str[index_out] = '-';
         else if(!locnext.is_end())  // arpeggio
-        {
-            str[index] = '@';
-        }
+            str[index_out] = '@';
         else  // on
         {
             switch(synth.m_channelCategory[index])
             {
             case Synth::ChanCat_Regular:
-                str[index] = '+';
+                str[index_out] = '+';
                 break;
             case Synth::ChanCat_4op_First:
             case Synth::ChanCat_4op_Second:
-                str[index] = '#';
+                str[index_out] = '#';
                 break;
             default:  // rhythm-mode percussion
-                str[index] = 'r';
+                str[index_out] = 'r';
                 break;
             }
         }
 
         uint8_t attribute = 0;
-        if (!loc.is_end())  // 4-bit color index of MIDI channel
+        if(!loc.is_end())  // 4-bit color index of MIDI channel
             attribute |= (uint8_t)(loc->value.loc.MidCh & 0xF);
 
-        attr[index] = (char)attribute;
+        attr[index] = static_cast<char>(attribute);
         ++index;
+        ++index_out;
     }
 
-    str[index] = 0;
-    attr[index] = 0;
+    str[index_out] = 0;
+    attr[index_out] = 0;
 }

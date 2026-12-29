@@ -3,15 +3,15 @@ libADLMIDI is a free Software MIDI synthesizer library with OPL3 emulation
 
 Original ADLMIDI code: Copyright (c) 2010-2014 Joel Yliluoma <bisqwit@iki.fi>
 
-ADLMIDI Library API:   Copyright (c) 2015-2021 Vitaly Novichkov <admin@wohlnet.ru>
+ADLMIDI Library API:   Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru>
 
 Library is based on the ADLMIDI, a MIDI player for Linux and Windows with OPL3 emulation:
 
 [https://bisqwit.iki.fi/source/adlmidi.html](https://bisqwit.iki.fi/source/adlmidi.html)
 
-* Semaphore-CI: [![Build Status](https://semaphoreci.com/api/v1/wohlstand/libadlmidi/branches/master/shields_badge.svg)](https://semaphoreci.com/wohlstand/libadlmidi)
-* AppVeyor CI: [![Build status](https://ci.appveyor.com/api/projects/status/bfhwdsm13s17rn49?svg=true)](https://ci.appveyor.com/project/Wohlstand/libadlmidi)
-* Travis CI: [![Build Status](https://travis-ci.org/Wohlstand/libADLMIDI.svg?branch=master)](https://travis-ci.org/Wohlstand/libADLMIDI)
+* Semaphore-CI: [![Build Status](https://wohlsoft.semaphoreci.com/badges/libADLMIDI/branches/master.svg?style=shields)](https://wohlsoft.semaphoreci.com/projects/libADLMIDI)
+* AppVeyor CI: [![Build Status](https://ci.appveyor.com/api/projects/status/bfhwdsm13s17rn49?svg=true)](https://ci.appveyor.com/project/Wohlstand/libadlmidi)
+* GitHub Actions: [![Windows Build](https://github.com/Wohlstand/libADLMIDI/actions/workflows/windows-ci.yml/badge.svg)](https://github.com/Wohlstand/libADLMIDI/actions/workflows/windows-ci.yml) [![Ubuntu Build](https://github.com/Wohlstand/libADLMIDI/actions/workflows/ubuntu-ci.yml/badge.svg)](https://github.com/Wohlstand/libADLMIDI/actions/workflows/ubuntu-ci.yml)  [![macOS Build](https://github.com/Wohlstand/libADLMIDI/actions/workflows/macos-ci.yml/badge.svg)](https://github.com/Wohlstand/libADLMIDI/actions/workflows/macos-ci.yml)
 
 # Differences with original tool
 * Reverb code has been removed.
@@ -65,13 +65,21 @@ sudo make install
 * To compile for DOS via DJGPP on Linux, use `cmake/djgpp/djgpp-cmake.sh` script which a wrapper over CMake to pass DJGPP's stuff required for build
 
 # License
-The library is licensed under in it's parts LGPL 2.1+, GPL v2+, GPL v3+, and MIT.
-* Nuked OPL3 emulators are licensed under LGPL v2.1+.
-* DosBox OPL3 emulator is licensed under GPL v2+.
+The library is licensed under in it's parts LGPL 2.1+, LGPL 2+, GPL v2+, GPL v3+, MIT, BSD 3-Clause, and the Boost Software License 1.0. Some parts are in the public domain, and the embedded FM banks carry their own terms.
+* Nuked OPL3, Nuked-OPL3-fast, Nuked CQM and ESFMu emulators are licensed under LGPL v2.1+.
+* Nuked OPL2 Lite, YMF262-LLE and YM3812-LLE emulators are licensed under GPL v2+.
+* DosBox OPL2 and OPL3 emulators are licensed under GPL v2+.
+* MAME OPL2 emulator is licensed under GPL v2+.
+* JavaOPL3 emulator is licensed under LGPL v2.1+.
+* YMFM emulator is licensed under BSD 3-Clause.
+* Opal emulator is in the public domain.
 * Chip interfaces are licensed under LGPL v2.1+.
-* File Reader class and MIDI Sequencer is licensed under MIT.
+* File Reader class and MIDI Sequencer is licensed under MIT, except the XMIDI converter which is LGPL v2+.
 * WOPL reader and writer module is licensed under MIT.
+* The OPL2/OPL3 models library is licensed under MIT.
+* The pl_list container (src/structures) is licensed under the Boost Software License 1.0.
 * Other parts of library are licensed under GPLv3+.
+* The embedded FM banks carry their own notices where available, see `fm_banks_new/LICENSE-*.txt` and `fm_banks_new/greyzone/README.txt`.
 
 ## Available CMake options
 
@@ -97,6 +105,7 @@ The library is licensed under in it's parts LGPL 2.1+, GPL v2+, GPL v3+, and MIT
 ### Utils and extras
 * **WITH_GENADLDATA**  - (ON/OFF, default OFF) Build and execute the utility which will rebuild the embedded banks database (which is an adldata.cpp file).
 * **WITH_GENADLDATA_COMMENTS** - (ON/OFF, default OFF) Enable comments in generated ADLDATA cache file
+* **GENADLDATA_CUSTOM_BANKLIST** - (Path) Set the absolute path to the custom INI file that declares a list of embedded banks. If not specified, the banks.ini at the repository root will be used.
 
 * **WITH_MIDIPLAY** - (ON/OFF, default OFF) Build demo MIDI player (Requires SDL2 and also pthread on Windows with MinGW)
 * **MIDIPLAY_WAVE_ONLY** - (ON/OFF, default OFF) Build Demo MIDI player without support of real time playing. It will output into WAV only.
@@ -119,7 +128,12 @@ You need to make in the any IDE a library project and put into it next files
 * `ADLMIDI_DISABLE_MIDI_SEQUENCER` - Completely disables built-in MIDI sequencer.
 * `ADLMIDI_DISABLE_DOSBOX_EMULATOR` - Disables DosBox 0.74 OPL3 emulator.
 * `ADLMIDI_DISABLE_NUKED_EMULATOR` - Disables Nuked OPL3 emulator.
+* `ADLMIDI_DISABLE_JAVA_EMULATOR` - Disable JavaOPL3 emulator.
+* `ADLMIDI_DISABLE_OPAL_EMULATOR` - Disable Opal OPL3-only emulator.
+* `ADLMIDI_DISABLE_ESFMU_EMULATOR` - Disable ESFMu ESFM/OPL3 emulator.
+* `ENABLE_HW_OPL_SERIAL_PORT` and `ADLMIDI_ENABLE_HW_SERIAL` - Enable support of the Serial Port support for hardware OPL3 chip interfaces.
 * `DISABLE_EMBEDDED_BANKS` - Disables usage of embedded banks. Use it to use custom-only banks.
+* `ADLMIDI_ENABLE_HQ_RESAMPLER` - Enable high-quality resampler (requires `zipa-resampler` external dependency).
 
 ### Public header (include)
 * adlmidi.h     - Library Public API header, use it to control library
@@ -169,22 +183,84 @@ To build that example you will need to have installed SDL2 library.
 
 # Working demos
 
-* [PGE MusPlay for Win32](http://wohlsoft.ru/docs/_laboratory/_Builds/win32/bin-w32/_packed/pge-musplay-master-win32.zip) and [Win64](http://wohlsoft.ru/docs/_laboratory/_Builds/win32/bin-w64/_packed/pge-musplay-master-win64.zip) (also available for other platforms as part of [PGE Project](https://github.com/WohlSoft/PGE-Project)) - a little music player which uses SDL Mixer X library (fork of the SDL Mixer 2.0) which has embedded libADLMIDI to play MIDI files independently from operating system's settings and drivers. <br>(source code of player can be find [here](https://github.com/WohlSoft/PGE-Project/tree/master/MusicPlayer) and source code of SDL Mixer X [here](https://github.com/WohlSoft/SDL-Mixer-X/))
+* [Moondust MusPlay for Win32](https://builds.wohlsoft.ru/win32/bin-w32/_packed/pge-musplay-master-win32.zip) and [Win64](https://builds.wohlsoft.ru/win32/bin-w64/_packed/pge-musplay-master-win64.zip) (also available for other platforms as part of [Moondust Project](https://github.com/WohlSoft/Moondust-Project)) - a little music player which uses SDL Mixer X library (fork of the SDL Mixer 2.0) which has embedded libADLMIDI to play MIDI files independently from operating system's settings and drivers. <br>(source code of player can be find [here](https://github.com/WohlSoft/PGE-Project/tree/master/MusicPlayer) and source code of SDL Mixer X [here](https://github.com/WohlSoft/SDL-Mixer-X/))
 * [ADLMIDI Player for Android](https://github.com/Wohlstand/ADLMIDI-Player-Java/releases) - a little MIDI-player for Android which uses libADLMIDI to play MIDI files and provides flexible GUI with ability to change bank, flags, number of emulated chips, etc.
-* [ADLMIDI Player for DOS32](http://wohlsoft.ru/docs/_laboratory/_Builds/dos/adlmidi-dos32.zip) - a little MIDI-player built with DJGPP toolchain for DOS operating system for old computers to play music on the real OPL3 hardware. Archive contains two variants: `adlmidi.exe` is the main variant; `adlmidi2.exe` is the reincarnation of original ADLMIDI player by Joel Yliluoma made over modern libADLMIDI backend.
+* [ADLMIDI Player for DOS32](https://builds.wohlsoft.ru/dos/adlmidi-dos32.zip) - a little MIDI-player built with DJGPP toolchain for DOS operating system for old computers to play music on the real OPL3 hardware. Archive contains two variants: `adlmidi.exe` is the main variant; `adlmidi2.exe` is the reincarnation of original ADLMIDI player by Joel Yliluoma made over modern libADLMIDI backend.
 
 # Todo
 * Check out for XG/GS standards to provide a support to use any channels as percussion and also check some of SysEx commands.
 * Add support of MIDI Format 2 files
 
 # Changelog
-## 1.5.1   dev
+## 1.6.2.1 2025-08-30
+ * Fixed misses of register writes problem at the LLE-OPL3 emulator (#318).
+ * Fixed build when default embedded banks database regeneration is enabled (#316).
+
+## 1.6.2   2025-08-24
+ * Fixed the random stuck problem in the DOS version of the ADLMIDI player.
+ * Added support for HMI and HMP files!
+ * Added support for in-track (local) loops.
+ * Optimized work with chip instruments.
+ * The panic will be always triggered on attempt to switch the bank.
+ * Improved sounding accuracy at DMX banks.
+ * Added MS Adlib driver's for Win3x volume model.
+ * Added IMF Creator's volume model.
+ * Added Jammie O'Connel's FM Synth volume model.
+ * Added support for DMX OP2's Fixed Note feature for melodic instruments.
+ * Fixed the unexpected playback distortion while playing IMF/CMF/KLM files using DosBox OPL3 emulator.
+ * Fixed unexpected non-GM instruments from embedded bank appears when loading custom GM-only bank.
+ * Added `adl_rt_rawOPL3()` public API to send raw OPL3 register writes to a specific chip, reusing the same internal routing used by IMF/KLM playback. Allows callers to render raw-OPL formats alongside MIDI playback on the same chip.
+ * Added `adl_reserveChipChannels()` / `adl_getReservedChipChannels()` public API for per-chip bitmask reservation of chip channels, so the MIDI voice allocator will skip them and leave them free for raw OPL writes.
+ * The Nuked OPL3 v1.8 got been slightly updated to sync with the mainstream to have all recent envelope generator fixes.
+ * The old Nuked OPL3 v1.7 emulator is replaced with an optimised alternative fork by tgies.
+ * Added Nuked CQM emulator (Emulator of the Creative's OPL3 clone chip known as Creative Quadratic Modulation).
+ * Fixed the silence problem at the MIDI channel after playing too many notes without Note OFF event.
+ * Fixed the work of the DOS-built MIDI player under Windows 9x without the dead freeze.
+ * Added `adl_setDeviceFilterMask()` public API to assign the device filter mask for the HMI/HMP/EMIDI tracks disabling/enabling.
+ * Added handling of music files designed for the EMIDI standard from the Apogee Sound System. This feature must be enabled manually to avoid heuristics and possible conflicts.
+ * Added `adl_setModeEMIDI()` public API to enable handling EMIDI specification events without conflicts to other formats.
+ * Added an ability to run the DosBox emulator in OPL2 mode.
+
+## 1.6.1   2025-09-22
+ * WinMM: Fixed random crash on waveOutOpen initialisation because of incorrect initialisation structure usage.
+ * Fixed crash when playing too many notes at the same channel.
+ * Fixed an unexpected loud noise sounding after switching bank from the 4-op only to 2-op on the fly.
+ * WinMM: Fixed sound damange when switching between banks while playing some music streams.
+ * Fixed the crash when playing some files with Auto-Arpeggio enabled.
+ * Added support for KLM music files from the Wacky Wheels game.
+ * Fixed buffered data corruption that leads a noisy output at some emulators (primarily at the LLE-OPL3).
+
+## 1.6.0   2025-07-05
+ * Fixed the work on big endian processors
+ * Fixed ARM64 build on some platforms
+ * Improved support of the EA-MUS files (Thanks to [dashodanger](https://github.com/dashodanger))
+ * Fixed crash on attempt to change the volume of a blank note
+ * Added an ability to supply the custom list of embedded banks using `-DGENADLDATA_CUSTOM_BANKLIST=/path/to/ini/file.ini` argument
+ * Improved support of the CMF files: added support for previously missing transpose, depth control, and song marker controllers
+ * Added ESFMu emulator for the future ESFM support (Currently used as one another OPL3 emulator and without panned stereo support yet).
+ * Added YMFM emulator support (OPL3 and OPL2).
+ * Added support for OPL2 mode when some emulators enabled.
+ * Added ability to change the hardware address at the DOS version of MIDI player.
+ * Added an ability to manually specify the chip type (OPL2 or OPL3) at the DOS version of MIDI player.
+ * Added an automatical detection of OPL2 or OPL3 chip depending on the BLASTER environment variable's value at the DOS version of MIDI player.
+ * Added Nuked OPL2 and OPL3 Low-Level emulators (Kept disabled by default because they are too heavy for ordinary processors).
+ * Fixed a dead loop that might happen when final tone gets lower than zero.
+ * Added possibility to play the same note multiple times at the same MIDI channel (Resolved playback of some music, like Heretic's E1M6).
+ * Dual-voice 2-op instruments will be squashed to single 2-op voice when available chip channels are overflow (The stability of DMX-oriented music has been improved).
+
+## 1.5.1   2022-10-31
  * Added an ability to disable the automatical arpeggio
+ * Added an ability to set the count of loops (how many times to play the song)
+ * Added an ability to disable/enable playing of selected MIDI channels
+ * Fixed memory damages and crashes while playing XMI files
+ * Added bank-specific MT32 defaults (to don't confuse XMI playback between different games, works for AIL and IBK only, and for WOPL if set at the header)
+ * Added the chip channels allocation mode option
+ * Fixed the playback of multi-song XMI files
+ * Added an ability to switch the XMI song on the fly
 
 ## 1.5.0.1 2020-10-11
  * Fixed an incorrect timer processing when using a real-time interface
 
-# Changelog
 ## 1.5.0   2020-09-28
  * Drum note length expanding is now supported in real-time mode (Thanks to [Jean Pierre Cimalando](https://github.com/jpcima) for a work!)
  * Channels manager has been improved (Thanks to [Jean Pierre Cimalando](https://github.com/jpcima) for a work!)
