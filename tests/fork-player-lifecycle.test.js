@@ -107,6 +107,15 @@ test('resolveCompanionUrl finds a library relative to the song', () => {
   assert.equal(resolveCompanionUrl(url, 'Game #1/a.minigsf', 'Game #1//lib 100%.gsflib'), 'http://example/catalog/Game%20%231/lib%20100%25.gsflib');
   assert.equal(resolveCompanionUrl(url, 'Game #1/a.minigsf', 'Game #1/sub/x.gsflib'), 'http://example/catalog/Game%20%231/sub/x.gsflib');
   assert.equal(resolveCompanionUrl(url, 'Game #1/a.minigsf', 'Game #1/../x.gsflib'), 'http://example/catalog/x.gsflib');
+  // Same-origin deployments set LOCAL_CATALOG_URL=/catalog.
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { value: { href: 'http://lan:60001/browse/Game' }, configurable: true });
+  try {
+    assert.equal(resolveCompanionUrl('/catalog/Game/a.minigsf', 'Game/a.minigsf', 'Game//x.gsflib'), 'http://lan:60001/catalog/Game/x.gsflib');
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'location', original);
+    else delete globalThis.location;
+  }
   assert.equal(resolveCompanionUrl(null, 'local/a.minigsf', 'local/x.gsflib'), null);
 });
 

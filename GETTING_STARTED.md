@@ -238,11 +238,11 @@ node scripts/build.js             # -> build/
 ```
 
 The server hands out the audio and image URLs, so set the public catalog URL in
-`server/.env.local` as well (an absolute URL; without it production falls back
-to `https://gifx.co/music`):
+`server/.env.local` as well (a path is enough on a single origin; without it
+production falls back to `https://gifx.co/music`):
 
 ```bash
-LOCAL_CATALOG_URL='https://my-domain.example/catalog'
+LOCAL_CATALOG_URL='/catalog'
 IP_HASH_SECRET='...'              # openssl rand -hex 32
 ```
 

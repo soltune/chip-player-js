@@ -102,7 +102,8 @@ export function resolveRelativeUrl(baseUrl, relativePath) {
     .split('/')
     .map(segment => encodeURIComponent(segment))
     .join('/');
-  return new URL(encoded, baseUrl).href;
+  // Fork: LOCAL_CATALOG_URL may be a path (/catalog) on same-origin deployments.
+  return new URL(encoded, new URL(baseUrl, globalThis.location?.href)).href;
 }
 
 // Fork: URL of a file an engine asks for by its catalog path (gsflib, 2sflib,
