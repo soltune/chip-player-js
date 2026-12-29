@@ -47,7 +47,7 @@ echo '=== libxmp-lite (side-by-side)'
 echo '=== game-music-emu (side-by-side; VGM/GYM off, they belong to libvgm)'
 ( cd "$SIB/game-music-emu" && mkdir -p build && cd build
   emcmake cmake -DCMAKE_BUILD_TYPE=Release -DUSE_GME_VGM=OFF -DUSE_GME_GYM=OFF \
-    -DGME_ZLIB=OFF -DGME_BUILD_STATIC=ON \
+    -DGME_ZLIB=OFF -DUSE_GME_SP2=OFF -DGME_BUILD_STATIC=ON \
     -DCMAKE_CXX_FLAGS="-Oz -fwrapv" -DCMAKE_C_FLAGS="-Oz -fwrapv" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
   emmake make -j"$J" )
@@ -91,15 +91,18 @@ echo '=== libkss (side-by-side; .mgs playback via bundled MGSDRV driver)'
 ( cd "$SIB/libkss"
   git submodule update --init --recursive
   mkdir -p build && cd build
-  # game-music-emu bundles an older emu2413 (for NSF VRC7) exporting the same
+  # game-music-emu bundles another emu2413 (for NSF VRC7) exporting the same
   # OPLL_* symbols; rename libkss's copies at compile time to avoid duplicate
   # symbols in the final chip-core link. The macros rewrite both the
   # definitions (emu2413.c) and every reference (emu2413.h users) alike.
-  OPLL_RENAMES="-DOPLL_new=LKSS_OPLL_new -DOPLL_delete=LKSS_OPLL_delete \
--DOPLL_reset=LKSS_OPLL_reset -DOPLL_forceRefresh=LKSS_OPLL_forceRefresh \
--DOPLL_setPatch=LKSS_OPLL_setPatch -DOPLL_copyPatch=LKSS_OPLL_copyPatch \
--DOPLL_getDefaultPatch=LKSS_OPLL_getDefaultPatch -DOPLL_writeIO=LKSS_OPLL_writeIO \
--DOPLL_writeReg=LKSS_OPLL_writeReg -DOPLL_calc=LKSS_OPLL_calc"
+  OPLL_RENAMES=""
+  for f in new delete reset forceRefresh setRate setQuality setChipType setPan \
+    setPanFine setPatch copyPatch resetPatch getDefaultPatch \
+    dumpToPatch patchToDump writeIO writeReg calc calcStereo setMask \
+    toggleMask RateConv_new RateConv_reset RateConv_putData \
+    RateConv_getData RateConv_delete; do
+    OPLL_RENAMES+=" -DOPLL_$f=LKSS_OPLL_$f"
+  done
   # libkss's CMakeLists overwrites CMAKE_C_FLAGS with "-O3 -Wall", so inject
   # our flags through CMAKE_C_FLAGS_RELEASE (appended after, -Oz wins over -O3).
   emcmake cmake .. -DCMAKE_BUILD_TYPE=Release \
