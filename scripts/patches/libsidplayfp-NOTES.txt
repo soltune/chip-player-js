@@ -1,7 +1,9 @@
 # libsidplayfp build note (fork)
-# branch: montag-dev-2.14 @ d1ae5add
-# resid submodule: pinned commit 1a0cca72 is not published; use resid master instead:
-#   resid @ 3bf8eff
-# Apply libsidplayfp-resid-emu.patch, regenerate src/psiddrv.bin and
-# src/sidtune/sidplayer{1,2}.bin with BSD-compatible od (no -w8), then
-# emconfigure/emmake per README.
+# branch: montag-dev-2.14 @ f3766acb
+# resid submodule: mmontag/resid montag-dev @ 2ad4730 (published since 2026-09;
+#   existing clones need "git submodule sync" because the submodule URL changed).
+# Apply libsidplayfp-seek-registers.patch: resid's sync_silently() resets the
+#   voices and the filter at the end of a seek, so tunes that write the volume or
+#   ADSR only once went silent. The patch writes the registers back.
+# Regenerate src/psiddrv.bin and src/sidtune/sidplayer{1,2}.bin with
+# BSD-compatible od (no -w8), then emconfigure/emmake per README.

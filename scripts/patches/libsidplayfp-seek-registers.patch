@@ -1,0 +1,22 @@
+diff --git a/src/builders/resid-builder/resid-emu.cpp b/src/builders/resid-builder/resid-emu.cpp
+index c003bbd3..99664cc5 100644
+--- a/src/builders/resid-builder/resid-emu.cpp
++++ b/src/builders/resid-builder/resid-emu.cpp
+@@ -123,6 +123,17 @@ void ReSID::setSeeking(bool seeking)
+       // Tell the SID to instantly align its internal counters
+       // to the current 6502 cycle count without iterating.
+       m_sid.sync_silently(getDeltaCycles());
++      // chip-player-js: sync_silently() also resets the voices and the filter,
++      // which drops the register values written during the seek. Tunes that set
++      // the volume or ADSR only once would stay silent, so write them back.
++      // The one-cycle clock flushes the delayed write of the 8580 fast mode.
++      uint8_t regs[0x20];
++      c64sid::getStatus(regs);
++      for (uint_least8_t r = 0; r <= 0x18; r++)
++      {
++          writeReg(r, regs[r]);
++          m_sid.clock();
++      }
+     }
+     m_isSeeking = seeking;
+ }

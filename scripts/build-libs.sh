@@ -65,12 +65,12 @@ echo '=== libvgm (side-by-side)'
 
 echo '=== libsidplayfp (side-by-side; see scripts/patches/libsidplayfp-NOTES.txt)'
 ( cd "$SIB/libsidplayfp"
-  git submodule update --init --recursive || true
-  # The pinned resid commit is unpublished; fall back to resid master.
-  ( cd src/builders/resid-builder/resid && git fetch --quiet origin && \
-    git checkout --quiet origin/HEAD ) || true
-  git apply --check "$ROOT/scripts/patches/libsidplayfp-resid-emu.patch" 2>/dev/null && \
-    git apply "$ROOT/scripts/patches/libsidplayfp-resid-emu.patch" || true
+  # The resid submodule moved to mmontag/resid; refresh the URL of older clones.
+  git submodule sync --recursive
+  git submodule update --init --recursive
+  # Apply the seek patch once; fail loudly if it neither applies nor is applied.
+  P="$ROOT/scripts/patches/libsidplayfp-seek-registers.patch"
+  git apply --reverse --check "$P" 2>/dev/null || git apply "$P"
   # Regenerate the 6502 driver blobs with BSD-compatible od (no -w8).
   for a65 in src/psiddrv.a65 src/sidtune/sidplayer1.a65 src/sidtune/sidplayer2.a65; do
     bin="${a65%.a65}.bin"; o65="${a65%.a65}.o65"
